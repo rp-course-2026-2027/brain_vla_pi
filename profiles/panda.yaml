@@ -1,0 +1,29 @@
+name: Panda
+
+model_path: external/mujoco_menagerie/franka_emika_panda/scene.xml
+
+base_body: link0
+home_key: home
+
+arm_joints:
+  - joint1
+  - joint2
+  - joint3
+  - joint4
+  - joint5
+  - joint6
+  - joint7
+
+base_joints: []
+
+tcp:
+  type: body_offset
+  body: hand
+  offset: [0.0, 0.0, 0.1034]
+
+gripper:
+  joints:
+    - finger_joint1
+    - finger_joint2
+  open_position: 0.04
+  closed_position: 0.0

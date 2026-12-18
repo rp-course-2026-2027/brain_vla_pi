@@ -1,0 +1,29 @@
+name: TidyBot
+
+model_path: external/mujoco_menagerie/stanford_tidybot/scene.xml
+
+base_body: base_link
+home_key: home
+
+arm_joints:
+  - joint_1
+  - joint_2
+  - joint_3
+  - joint_4
+  - joint_5
+  - joint_6
+  - joint_7
+
+base_joints:
+  - joint_x
+  - joint_y
+  - joint_th
+
+tcp:
+  type: site
+  name: pinch_site
+
+gripper:
+  state_joint: right_driver_joint
+  open_position: 0.0
+  closed_position: 0.8
