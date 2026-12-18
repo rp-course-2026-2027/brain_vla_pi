@@ -1,0 +1,13 @@
+repositories:
+  platform/youbot_description:
+    type: git
+    url: https://github.com/kittvnebluda/youbot_description.git
+    version: 44b6d3f94c5bc09d008d52d8b57d147a7b731d40
+  platform/youbot_control:
+    type: git
+    url: https://github.com/kittvnebluda/youbot_control.git
+    version: c78774f7cd255023b26516fd367f0b159343f9de
+  platform/youbot_bringup:
+    type: git
+    url: https://github.com/kittvnebluda/youbot_bringup.git
+    version: eaafbaa7078e3d422f754933723e88ec9573cb12

@@ -1,1 +1,74 @@
 # brain_vla_pi
+
+- [Концепция развёртывания π₀.₅](pi05-youbot-deployment.md)
+- [Контракт ROS 2 для согласования с командой платформы](docs/youbot-vla-ros2-contract.md)
+
+## Общее окружение
+
+Собирайте образ из отдельной копии `brain_vla_pi` с Docker Compose. В [compose.yaml](compose.yaml) закреплён [коммит `d2e1180` из `ITMO_PR/dev`](https://github.com/nik-c43/ITMO_PR/commit/d2e1180693b8fd16c24686e40b39dded111bab22), ревизии трёх пакетов платформы указаны в [dependencies.repos](docker/dependencies.repos). Исходники VLA подключаются при запуске, выходные записи сохраняются в `outputs/`. Версию ROS 2 и MuJoCo задаёт [Dockerfile](Dockerfile).
+
+```bash
+mkdir -p outputs
+export VLA_UID="$(id -u)" VLA_GID="$(id -g)"
+docker compose build
+```
+
+### Проверка интерфейсов youBot
+
+Запустите `youbot_bringup` с mock-оборудованием и выполните проверку из того же контейнера.
+
+```bash
+docker compose run -d --name vla-platform-mock vla \
+  ros2 launch youbot_bringup control.launch.py use_mock:=true rviz:=false
+docker exec vla-platform-mock /usr/local/bin/vla-entrypoint \
+  python3 scripts/check_ros_contract.py --timeout 30
+docker stop vla-platform-mock
+```
+
+Скрипт ждёт семь позиций в `/joint_states` и два action-сервера `FollowJointTrajectory`. Для проверки камер добавьте `--wrist-topic` и, при наличии второй камеры, `--exterior-topic`. Имена топика состояния и action-серверов можно переопределить через параметры скрипта. Проверка читает граф и наблюдения.
+
+### Подключение новой симуляции из ITMO_PR
+
+Соберите образ командой `docker compose build`. Для симуляции с двумя камерами используйте запуск из общего проекта.
+
+```bash
+docker compose run -d --name vla-youbot-sim vla \
+  ros2 launch sortbot_ros youbot.launch.py profile:=dual
+docker exec vla-youbot-sim /usr/local/bin/vla-entrypoint \
+  python3 scripts/check_ros_contract.py --timeout 30 \
+    --wrist-topic /wrist/image_raw --exterior-topic /exterior/image_raw
+docker stop vla-youbot-sim
+```
+
+Для одной камеры задайте `profile:=wrist` и передайте только `--wrist-topic`. Соседнюю рабочую копию можно подключить командой `ITMO_PR_CONTEXT=../ITMO_PR docker compose build`. Для сборки другого коммита задайте `ITMO_PR_REVISION`. Путь к ROS-пакетам внутри общего проекта задаёт `ITMO_PR_ROS_PATH`.
+
+### Запись наблюдений youBot
+
+В образе с новой симуляцией можно записать эталонный перенос напрямую из MuJoCo. Оба RGB-кадра, состояние руки и пальцев снимаются на одном шаге физики с частотой 5 Гц.
+
+```bash
+docker compose run --rm vla python3 scripts/record_youbot_observations.py --output /output/youbot_one_cube.npz
+```
+
+Схема архива совпадает с форматом ниже. Поле `robot` указывает `youbot`, `joint_position_rad` содержит пять углов, а `finger_names` и `finger_position_m` хранят имена и положения двух пальцев в метрах. `gripper_closure` рассчитывается по диапазонам из URDF.
+
+## Эталонная запись TidyBot
+
+[one_cube.npz](data/one_cube.npz) содержит эталонный перенос красного кубика 18 мм на синюю площадку в [сцене с неподвижной базой](scenes/one_cube.xml). Запись получена на TidyBot с помощью `Skills` из общего проекта. Для инференса π₀.₅ используйте кадры и состояние после преобразования в формат DROID. `joint_position_rad` содержит семь углов TidyBot.
+
+| Поле | Содержимое |
+| --- | --- |
+| `stamp_ns` | Одно модельное время для пары кадров и состояния руки, в наносекундах. Запись идёт с частотой 5 Гц. |
+| `rgb_wrist`, `rgb_exterior` | RGB `uint8` в формате HWC. Размеры 320×180 и 320×240 соответственно. Для однокамерного профиля используется `rgb_wrist`. |
+| `joint_names`, `joint_position_rad`, `gripper_closure` | Порядок суставов и измеренные углы в радианах. Захват нормирован от 0 (открыт) до 1 (закрыт). |
+| `world_from_wrist_optical`, `world_from_exterior_optical` | Матрицы 4×4, переводящие координаты из оптического кадра в мир MuJoCo. |
+| `prompt` | Англоязычная команда для переноса. |
+
+Для повторной записи соберите отдельный образ с исходной ревизией `77fe4b2`.
+
+```bash
+VLA_IMAGE=brain-vla-pi:tidybot ITMO_PR_REVISION=77fe4b2b655f5ff6f4b55096b020699816325a39 \
+  docker compose build
+VLA_IMAGE=brain-vla-pi:tidybot docker compose run --rm vla \
+  python3 scripts/record_sim_observations.py --output /output/one_cube.npz
+```
