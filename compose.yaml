@@ -1,0 +1,17 @@
+services:
+  vla:
+    build:
+      context: .
+      additional_contexts:
+        itmo_pr: "${ITMO_PR_CONTEXT:-https://github.com/nik-c43/ITMO_PR.git#${ITMO_PR_REVISION:-d2e1180693b8fd16c24686e40b39dded111bab22}}"
+      args:
+        ITMO_PR_ROS_PATH: ${ITMO_PR_ROS_PATH:-ros}
+    image: ${VLA_IMAGE:-brain-vla-pi:jazzy}
+    init: true
+    user: "${VLA_UID:-1000}:${VLA_GID:-1000}"
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+      ROS_HOME: /tmp/vla-ros
+    volumes:
+      - .:/workspace/VLA:ro
+      - ./outputs:/output
