@@ -8,9 +8,9 @@ import mujoco
 import numpy as np
 
 from youbot_sim.physics import Simulation
-from youbot_sim.platform import Platform
+from youbot_sim.platform import ROBOTS, Platform
 from youbot_sim.reference import transfer
-from youbot_sim.scene import CAMERAS, TARGET, ZONE_HALF
+from youbot_sim.scene import WORKCELLS, ZONE_HALF, cameras_for
 from youbot_sim.trajectory import Execution, Trajectory
 
 
@@ -19,16 +19,17 @@ SAMPLE_PERIOD_NS = 200_000_000
 MUJOCO_FROM_OPTICAL = np.diag([1.0, -1.0, -1.0])
 
 
-def record(output):
-    platform = Platform()
-    sim = Simulation(platform)
+def record(output, robot="youbot"):
+    platform = Platform(robot=robot)
+    cameras = cameras_for(robot)
+    sim = Simulation(platform, cameras)
     observations = []
     next_stamp_ns = 0
 
     with ExitStack() as stack:
         renderers = {
             name: stack.enter_context(mujoco.Renderer(sim.model, width=camera.width, height=camera.height))
-            for name, camera in CAMERAS.items()
+            for name, camera in cameras.items()
         }
 
         def capture():
@@ -73,14 +74,15 @@ def record(output):
 
     sim.sync()
     cube = sim.cube
-    if np.max(np.abs(cube[:2] - TARGET[:2])) >= ZONE_HALF or abs(cube[2] - TARGET[2]) >= 0.005:
+    target = WORKCELLS[robot].target
+    if np.max(np.abs(cube[:2] - target[:2])) >= ZONE_HALF or abs(cube[2] - target[2]) >= 0.005:
         raise RuntimeError(f"Reference transfer missed the blue square: {cube}")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("wb") as stream:
         np.savez_compressed(
             stream,
-            robot="youbot",
+            robot=robot,
             prompt=PROMPT,
             joint_names=platform.arm.joints,
             finger_names=platform.gripper.joints,
@@ -92,8 +94,9 @@ def record(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("outputs/youbot_one_cube.npz"))
+    parser.add_argument("--robot", choices=ROBOTS, default="youbot")
     args = parser.parse_args()
-    record(args.output)
+    record(args.output, args.robot)
 
 
 if __name__ == "__main__":

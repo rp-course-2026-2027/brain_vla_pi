@@ -13,7 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-vision-msgs ros-jazzy-xacro \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python3 -m pip install --no-cache-dir --break-system-packages 'mujoco==4.0.1' 'pycollada==0.9.2'
+RUN python3 -m pip install --no-cache-dir --break-system-packages \
+    'mujoco==4.0.1' 'pycollada==0.9.2' 'scipy==1.15.3'
 
 COPY docker/dependencies.repos /tmp/dependencies.repos
 RUN mkdir -p /workspace && vcs import /workspace < /tmp/dependencies.repos
