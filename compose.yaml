@@ -3,7 +3,7 @@ services:
     build:
       context: .
       additional_contexts:
-        itmo_pr: "${ITMO_PR_CONTEXT:-https://github.com/nik-c43/ITMO_PR.git#${ITMO_PR_REVISION:-d2e1180693b8fd16c24686e40b39dded111bab22}}"
+        itmo_pr: "${ITMO_PR_CONTEXT:-https://github.com/nik-c43/ITMO_PR.git#${ITMO_PR_REVISION:-b151bcaeb6507f3cd050ad74b38877b5a3e0fe28}}"
       args:
         ITMO_PR_ROS_PATH: ${ITMO_PR_ROS_PATH:-ros}
     image: ${VLA_IMAGE:-brain-vla-pi:jazzy}

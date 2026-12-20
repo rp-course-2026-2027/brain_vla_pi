@@ -5,7 +5,7 @@
 
 ## Общее окружение
 
-Собирайте образ из отдельной копии `brain_vla_pi` с Docker Compose. В [compose.yaml](compose.yaml) закреплён [коммит `d2e1180` из `ITMO_PR/dev`](https://github.com/nik-c43/ITMO_PR/commit/d2e1180693b8fd16c24686e40b39dded111bab22), ревизии трёх пакетов платформы указаны в [dependencies.repos](docker/dependencies.repos). Исходники VLA подключаются при запуске, выходные записи сохраняются в `outputs/`. Версию ROS 2 и MuJoCo задаёт [Dockerfile](Dockerfile).
+Собирайте образ `brain_vla_pi` с Docker Compose. В [compose.yaml](compose.yaml) закреплён [коммит `b151bca` из `ITMO_PR`](https://github.com/nik-c43/ITMO_PR/commit/b151bcaeb6507f3cd050ad74b38877b5a3e0fe28) с исправлением второго захвата. Ревизии трёх пакетов платформы указаны в [dependencies.repos](docker/dependencies.repos). Исходники VLA подключаются при запуске, выходные записи сохраняются в `outputs/`. Версию ROS 2 и MuJoCo задаёт [Dockerfile](Dockerfile).
 
 ```bash
 mkdir -p outputs
@@ -54,14 +54,13 @@ docker compose run --rm vla python3 scripts/record_youbot_observations.py --outp
 
 ## Замкнутый прогон двухрукого youBot с заглушкой OpenPI
 
-Сначала загрузите модель Panda в `external/mujoco_menagerie` по инструкции выше.
-Для прогона задней руки используйте соседнюю копию `ITMO_PR` с исправлением
-линейных суставов и контактных накладок второго захвата. Запуск из корня VLA
-собирает этот источник и последовательно проверяет обе руки в свежих сценах.
+Сначала загрузите модель Panda в `external/mujoco_menagerie` по [инструкции](#загрузка-моделей).
+Запуск из корня VLA собирает симулятор из закреплённой ревизии `ITMO_PR` на GitHub
+и последовательно проверяет обе руки в свежих сценах.
 
 ```bash
 mkdir -p outputs
-ITMO_PR_CONTEXT=../ITMO_PR docker compose run --build --rm vla python3 -m vla_mock.run --arm both
+docker compose run --build --rm vla python3 -m vla_mock.run --arm both
 ```
 
 Параметр `--arm front` запускает перенос передней рукой с парой `wrist` и `exterior`.
