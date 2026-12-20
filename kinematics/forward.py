@@ -10,18 +10,19 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 
 class RobotKinematics:
 
-    def __init__(self, profile_name):
+    def __init__(self, profile_name, *, model=None, home_qpos=None):
 
-        profile_path = BASE_DIR / "profiles" / profile_name
+        if isinstance(profile_name, dict):
+            self.profile = profile_name
+        else:
+            profile_path = BASE_DIR / "profiles" / profile_name
+            with open(profile_path, encoding="utf-8") as file:
+                self.profile = yaml.safe_load(file)
 
-        with open(profile_path, encoding="utf-8") as file:
-            self.profile = yaml.safe_load(file)
-
-        model_path = BASE_DIR / self.profile["model_path"]
-
-        self.model = mujoco.MjModel.from_xml_path(
-            str(model_path)
-        )
+        if model is None:
+            model_path = BASE_DIR / self.profile["model_path"]
+            model = mujoco.MjModel.from_xml_path(str(model_path))
+        self.model = model
 
         self.data = mujoco.MjData(self.model)
 
@@ -52,13 +53,9 @@ class RobotKinematics:
         )
 
         # Начальная конфигурация
-        self.home_id = self.model.key(
-            self.profile["home_key"]
-        ).id
-
-        mujoco.mj_resetDataKeyframe(
-            self.model, self.data, self.home_id
-        )
+        self.home_id = self.model.key(self.profile["home_key"]).id if home_qpos is None else None
+        self.home_qpos = None if home_qpos is None else np.asarray(home_qpos, dtype=float).copy()
+        self.reset()
 
         self.q_home = self.data.qpos[
             self.qpos_ids
@@ -67,6 +64,13 @@ class RobotKinematics:
         self.base_id = self.model.body(
             self.profile["base_body"]
         ).id
+
+    def reset(self):
+        if self.home_id is None:
+            mujoco.mj_resetData(self.model, self.data)
+            self.data.qpos[:] = self.home_qpos
+        else:
+            mujoco.mj_resetDataKeyframe(self.model, self.data, self.home_id)
 
     def forward(self, q):
 
@@ -83,9 +87,7 @@ class RobotKinematics:
             raise ValueError("Joint limits exceeded")
 
         # Возвращаем остальные суставы в начальное состояние
-        mujoco.mj_resetDataKeyframe(
-            self.model, self.data, self.home_id
-        )
+        self.reset()
 
         # Устанавливаем углы манипулятора
         self.data.qpos[self.qpos_ids] = q

@@ -5,7 +5,7 @@
 
 ## Общее окружение
 
-Собирайте образ из отдельной копии `brain_vla_pi` с Docker Compose. В [compose.yaml](compose.yaml) закреплён [коммит `d2e1180` из `ITMO_PR/dev`](https://github.com/nik-c43/ITMO_PR/commit/d2e1180693b8fd16c24686e40b39dded111bab22), ревизии трёх пакетов платформы указаны в [dependencies.repos](docker/dependencies.repos). Исходники VLA подключаются при запуске, выходные записи сохраняются в `outputs/`. Версию ROS 2 и MuJoCo задаёт [Dockerfile](Dockerfile).
+Собирайте образ `brain_vla_pi` с Docker Compose. В [compose.yaml](compose.yaml) закреплён [коммит `b151bca` из `ITMO_PR`](https://github.com/nik-c43/ITMO_PR/commit/b151bcaeb6507f3cd050ad74b38877b5a3e0fe28) с исправлением второго захвата. Ревизии трёх пакетов платформы указаны в [dependencies.repos](docker/dependencies.repos). Исходники VLA подключаются при запуске, выходные записи сохраняются в `outputs/`. Версию ROS 2 и MuJoCo задаёт [Dockerfile](Dockerfile).
 
 ```bash
 mkdir -p outputs
@@ -51,6 +51,34 @@ docker compose run --rm vla python3 scripts/record_youbot_observations.py --outp
 ```
 
 Схема архива совпадает с форматом ниже. Поле `robot` указывает `youbot`, `joint_position_rad` содержит пять углов, а `finger_names` и `finger_position_m` хранят имена и положения двух пальцев в метрах. `gripper_closure` рассчитывается по диапазонам из URDF.
+
+## Замкнутый прогон двухрукого youBot с заглушкой OpenPI
+
+Сначала загрузите модель Panda в `external/mujoco_menagerie` по [инструкции](#загрузка-моделей).
+Запуск из корня VLA собирает симулятор из закреплённой ревизии `ITMO_PR` на GitHub
+и последовательно проверяет обе руки в свежих сценах.
+
+```bash
+mkdir -p outputs
+docker compose run --build --rm vla python3 -m vla_mock.run --arm both
+```
+
+Параметр `--arm front` запускает перенос передней рукой с парой `wrist` и `exterior`.
+Параметр `--arm rear` запускает перенос задней рукой с парой `wrist_2` и `exterior`.
+Во втором прогоне кубик и синяя площадка размещаются в зоне досягаемости задней руки
+на том же столе у левого борта.
+
+Адаптер ожидает кадры и `/joint_states` с общей меткой времени, переводит измеренное
+состояние в состояние виртуальной Panda и передаёт его вместе с двумя кадрами заглушке.
+Заглушка преобразует эталонные движения в пакет DROID `(15, 8)`. Адаптер декодирует
+пакет, решает IK youBot и отправляет позиции руки и пальцев через `FollowJointTrajectory`.
+Положение кубика из `/sim/cube` используется только для оценки подъёма и попадания
+на площадку. Успешный прогон печатает `PASS`, положения кубика и цели, высоту подъёма
+и использованную пару камер.
+
+Для записи наблюдений из двухрукой сцены добавьте `--robot youbot_dual_arm` к
+команде `scripts/record_youbot_observations.py`. Запись содержит три кадра на метку
+времени, состояние передней руки и пальцев.
 
 ## Эталонная запись TidyBot
 

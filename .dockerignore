@@ -4,5 +4,6 @@
 .codex
 .env
 .venv
+external
 **/__pycache__
 outputs
