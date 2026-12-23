@@ -6,7 +6,7 @@ from scipy.spatial.transform import Rotation
 from kinematics.forward import RobotKinematics
 from kinematics.retargeting import MotionRetargeter
 
-from verify_retargeting import CASES, run_case
+from kinematics.validation import CASES, run_case
 
 
 @pytest.fixture(scope="module")
