@@ -1,21 +1,17 @@
-"""A deterministic in-process OpenPI substitute with the DROID wire payload."""
+"""Stateful reference phases for the two-arm simulation."""
 import numpy as np
 
-from kinematics.droid_actions import ACTION_HORIZON, MAX_JOINT_DELTA, decode_chunk, integrate_action
-from kinematics.inverse import solve_ik
-from youbot_sim.reference import GRASP
+from kinematics.droid_actions import ACTION_DIM, ACTION_HORIZON, MAX_JOINT_DELTA, decode_chunk
+from vla.contracts import JOINTS, validate_observation
 
-WRIST = "observation/wrist_image_left"
-EXTERIOR = "observation/exterior_image_1_left"
-JOINTS = "observation/joint_position"
-GRIPPER = "observation/gripper_position"
 PROMPT = "Pick up the red cube and place it on the blue square."
 
 
 def panda_positions(retargeter, q_robot, seed):
-    target = retargeter.tidybot_pose_to_panda(*retargeter.tidybot.forward(q_robot))
-    result = solve_ik(retargeter.panda, *target, q_initial=seed, damping=.002,
-                      position_tolerance=5e-6, rotation_tolerance=5e-5)
+    result = retargeter.robot_to_panda(
+        q_robot, q_initial=seed, damping=.002,
+        position_tolerance=5e-6, rotation_tolerance=5e-5,
+    )
     if not result.success:
         raise RuntimeError(f"Panda IK: {result.reason}, position error {result.position_error:.6f} m")
     return result.q
@@ -26,23 +22,19 @@ class ScriptedPolicy:
         self.retargeter = retargeter
         self.phases = iter(phases)
         self.closed = False
-        self.previous_target = retargeter.tidybot.q_home
+        self.previous_target = retargeter.robot.q_home
 
     def infer(self, observation):
-        for key in (WRIST, EXTERIOR):
-            image = observation[key]
-            if image.dtype != np.uint8 or image.shape != (224, 224, 3):
-                raise ValueError(f"{key} must be 224x224 RGB8")
+        validate_observation(observation)
         q = observation[JOINTS].copy()
-        if q.shape != (7,) or observation[GRIPPER].shape != (1,) or not observation["prompt"]:
-            raise ValueError("Invalid DROID state or prompt")
 
         hand_only, points = next(self.phases)
-        actions = np.zeros((ACTION_HORIZON, 8))
+        actions = np.zeros((ACTION_HORIZON, ACTION_DIM))
         if hand_only:
+            from youbot_sim.reference import GRASP
             self.closed = np.allclose(points[-1][1], GRASP)
         else:
-            start = self.retargeter.panda_to_tidybot(q, q_initial=self.previous_target)
+            start = self.retargeter.panda_to_robot(q, q_initial=self.previous_target)
             if not start.success:
                 raise RuntimeError(f"IK from measured state: {start.reason}")
             times, positions = zip((0., start.q), *points)
@@ -61,14 +53,13 @@ class ScriptedPolicy:
 def decode_trajectory(retargeter, action_chunk, q_panda, q_robot):
     positions, closure = [], []
     for action in decode_chunk(action_chunk, expected_horizon=ACTION_HORIZON):
-        if action.was_clipped:
-            raise ValueError("Policy action outside the DROID range")
-        q_panda = integrate_action(q_panda, action, retargeter.panda.q_min, retargeter.panda.q_max)
-        if np.any(action.delta_q):
-            result = retargeter.panda_to_tidybot(q_panda, q_initial=q_robot)
+        q_panda, result = retargeter.project_action(
+            q_panda, q_robot, action, strict=True, hold=True
+        )
+        if result is not None:
             if not result.success:
                 raise RuntimeError(f"youBot IK: {result.reason}, rotation error {result.rotation_error:.6f} rad")
             q_robot = result.q
         positions.append(q_robot)
-        closure.append(retargeter.droid_gripper_to_tidybot(action.gripper))
+        closure.append(retargeter.droid_gripper_to_robot(action.gripper))
     return np.array(positions), np.repeat(np.array(closure)[:, None], 2, axis=1)

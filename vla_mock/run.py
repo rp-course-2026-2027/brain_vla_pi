@@ -9,7 +9,6 @@ import time
 
 from action_msgs.msg import GoalStatus
 from control_msgs.action import FollowJointTrajectory as Follow
-import cv2
 from geometry_msgs.msg import PointStamped
 import mujoco
 import numpy as np
@@ -28,7 +27,9 @@ from youbot_sim.physics import Simulation
 from youbot_sim.platform import Platform
 from youbot_sim.scene import EDGE, ZONE_HALF
 
-from .policy import EXTERIOR, GRIPPER, JOINTS, PROMPT, WRIST, ScriptedPolicy, decode_trajectory, panda_positions
+from vla.contracts import EXTERIOR, GRIPPER, JOINTS, WRIST
+from vla.observations import resize_rgb
+from .policy import PROMPT, ScriptedPolicy, decode_trajectory, panda_positions
 from .workcell import ARMS, NAMESPACE, ROBOT, arm_kinematics, camera, controllers, fixture_positions, reference_phases
 
 
@@ -41,13 +42,7 @@ def image_to_policy(message):
         raise ValueError(f"Invalid frame from {message.header.frame_id}")
     rows = np.frombuffer(message.data, dtype=np.uint8).reshape(message.height, message.step)
     rgb = rows[:, :message.width * 3].reshape(message.height, message.width, 3)
-    scale = 224 / max(message.width, message.height)
-    width, height = round(message.width * scale), round(message.height * scale)
-    frame = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
-    output = np.zeros((224, 224, 3), dtype=np.uint8)
-    x, y = (224 - width) // 2, (224 - height) // 2
-    output[y:y + height, x:x + width] = frame
-    return output
+    return resize_rgb(rgb)
 
 
 class Loop(Node):
@@ -185,7 +180,7 @@ def run(arm):
                 q_robot, fingers = joints
                 q_panda = panda_positions(retargeter, q_robot, q_panda)
                 observation[JOINTS] = q_panda
-                observation[GRIPPER] = np.array([retargeter.tidybot_gripper_to_droid(np.mean(fingers))])
+                observation[GRIPPER] = np.array([retargeter.robot_gripper_to_droid(np.mean(fingers))])
                 reply = policy.infer(observation)
                 trajectory = decode_trajectory(retargeter, reply["actions"], q_panda, q_robot)
                 node.execute(joints, trajectory)
