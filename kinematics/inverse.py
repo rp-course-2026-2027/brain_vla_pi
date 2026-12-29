@@ -12,6 +12,8 @@ class IKResult:
     position_error: float
     rotation_error: float
     reason: str
+    target_position: np.ndarray | None = None
+    target_rotation: np.ndarray | None = None
 
 
 def pose_error(robot, q, target_position, target_rotation):

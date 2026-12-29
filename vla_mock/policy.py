@@ -18,11 +18,22 @@ def panda_positions(retargeter, q_robot, seed):
 
 
 class ScriptedPolicy:
-    def __init__(self, retargeter, phases):
+    def __init__(
+        self,
+        retargeter,
+        phases,
+        *,
+        grasp_reference=None,
+    ):
         self.retargeter = retargeter
         self.phases = iter(phases)
         self.closed = False
-        self.previous_target = retargeter.robot.q_home
+
+        self.previous_target = (
+            retargeter.robot.q_home
+        )
+
+        self.grasp_reference = grasp_reference
 
     def infer(self, observation):
         validate_observation(observation)
@@ -31,8 +42,21 @@ class ScriptedPolicy:
         hand_only, points = next(self.phases)
         actions = np.zeros((ACTION_HORIZON, ACTION_DIM))
         if hand_only:
-            from youbot_sim.reference import GRASP
-            self.closed = np.allclose(points[-1][1], GRASP)
+
+            grasp_reference = self.grasp_reference
+
+            if grasp_reference is None:
+
+                from youbot_sim.reference import GRASP
+
+                grasp_reference = GRASP
+
+            self.closed = bool(
+                np.allclose(
+                    points[-1][1],
+                    grasp_reference,
+                )
+            )
         else:
             start = self.retargeter.panda_to_robot(q, q_initial=self.previous_target)
             if not start.success:

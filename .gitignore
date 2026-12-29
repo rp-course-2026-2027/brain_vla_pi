@@ -4,3 +4,9 @@ __pycache__/
 outputs/
 *.py[cod]
 external/
+
+# Additional virtual environments
+.venv*/
+
+# Generated TidyBot execution logs
+results/tidybot_[0-9]*/
