@@ -146,3 +146,37 @@ git -C external/mujoco_menagerie checkout --detach c78175e250ba36b0c131b8886bdce
 
 Прототип проверен на Windows с Python 3.14.5 и MuJoCo 4.2.0.
 Совместимость с окружением ROS 2 Jazzy требует отдельной проверки.
+
+## Исполнение действий DROID на TidyBot
+
+Реализован последовательный перенос пакетов действий
+Panda → TidyBot с исполнением в MuJoCo, проверкой ограничений
+суставов и обработкой недостижимых целей.
+
+Демонстрация со сценарной заглушкой OpenPI:
+
+```bash
+python -m scripts.run_tidybot_demo
+```
+
+Проверка отклонения недостижимой цели и сброса остатка пакета:
+
+```bash
+python -m scripts.verify_unreachable_target
+```
+
+Проверка устойчивости удержания положения:
+
+```bash
+python -m scripts.verify_hold_stability
+```
+
+Анализ эталонного журнала:
+
+```bash
+python -m scripts.analyze_execution results/tidybot_reference/tidybot_execution.jsonl
+```
+
+Подготовка окружения, описание архитектуры, формат журналов
+и результаты экспериментов приведены в
+[документации исполнения действий TidyBot](docs/tidybot-execution.md).

@@ -114,12 +114,16 @@ class MotionRetargeter:
             self.panda_pose_to_robot(position, rotation)
         )
 
-        return solve_ik(
+        result = solve_ik(
             self.robot,
             target_position,
             target_rotation,
             q_initial=q_initial
         )
+
+        result.target_position = target_position.copy()
+        result.target_rotation = target_rotation.copy()
+        return result
 
     def robot_to_panda(self, q_robot, q_initial=None, **ik_options):
 
