@@ -16,7 +16,7 @@ while (( $# )); do
             echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive]'
             echo 'Default: warm up OpenPI, run 5 packets with a delayed second reply, save video and logs in outputs/.'
             echo '--mock uses the deterministic policy without a server. --clean runs 15 packets without added delay.'
-            echo '--adaptive checks all 15 steps before moving and reduces arm motion if needed.'
+            echo '--adaptive tries full packets at reduced scales, then up to 3 reachable steps before replanning.'
             echo 'Overrides: VLA_PYTHON, OPENPI_PORT, MUJOCO_GL.'
             exit 0 ;;
         *) echo "Unknown option: $1. See scripts/run_experiment.sh --help" >&2; exit 2 ;;

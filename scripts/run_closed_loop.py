@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--packets", type=int, default=5)
     parser.add_argument("--probe-late", action="store_true", help="Delay packet 1 after receipt")
     parser.add_argument("--adaptive", action="store_true",
-                        help="Preflight each packet and halve arm steps if needed, down to 1/16")
+                        help="Try full packets down to 1/16 scale, then up to 3 reachable steps")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("outputs"))
     args = parser.parse_args()

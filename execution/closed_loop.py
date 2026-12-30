@@ -10,15 +10,20 @@ from kinematics.droid_actions import DT, ACTION_HORIZON
 from vla.contracts import JOINTS, validate_response
 
 
+# At 15 Hz, request a new observation after at most 200 ms on a partial plan.
+_PARTIAL_STEPS = 3
+_ARM_SCALES = (1.0, .5, .25, .125, .0625)
+
+
 class _Expired(Exception):
     """The first target was not ready within the dispatch budget."""
 
 
 def _plan_packet(executor, reply, seed, targets, check_age, event):
-    """Try complete trajectories without touching the simulation or the gripper command."""
+    """Prefer complete trajectories. Only shorten the most conservative candidate."""
     raw = validate_response(reply)["actions"]
     event["attempts"] = []
-    for scale in (1.0, .5, .25, .125, .0625):
+    for scale in _ARM_SCALES:
         candidate = raw.copy()
         candidate[:, :7] *= scale
         plan = executor.execute(candidate, seed, targets, on_command=lambda _: check_age())
@@ -27,12 +32,16 @@ def _plan_packet(executor, reply, seed, targets, check_age, event):
         check_age()
         if plan.success:
             event["arm_scale"] = scale
-            return candidate
+            return candidate, ACTION_HORIZON
         # Never repair malformed policy output by shrinking it.
         if not (plan.reason.startswith("ik_failed:") or
                 plan.reason == "invalid_action: Action exceeds joint limits"):
             raise ValueError(plan.reason)
-    return None
+        # Keep only steps before the first failure at the smallest scale.
+        if scale == _ARM_SCALES[-1] and plan.accepted_count:
+            event["arm_scale"] = scale
+            return candidate, min(_PARTIAL_STEPS, plan.accepted_count)
+    return None, 0
 
 
 def run_loop(policy, adapter, controller, observe, directory, *, packets, max_age_ms,
@@ -93,8 +102,9 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                 trace = PacketTrace(directory / "actions.jsonl", index, "feedback",
                                     adapter.robot, controller,
                                     original_actions=actions if adaptive else None)
+                max_steps = ACTION_HORIZON
                 if adaptive:
-                    actions = _plan_packet(executor, reply, seed, targets, check_age, event)
+                    actions, max_steps = _plan_packet(executor, reply, seed, targets, check_age, event)
                     if actions is None:
                         # Discard the whole prediction. Allow one new measurement and retry.
                         retry = not needs_replan and index + 1 < packets
@@ -111,18 +121,23 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                             record()
                         continue
                     trace.meta["arm_scale"] = event["arm_scale"]
-                result = executor.execute(actions, seed, targets, dispatch, trace=trace)
+                result = executor.execute(actions, seed, targets, dispatch, trace=trace,
+                                          max_steps=max_steps)
                 seed = result.final_q_panda
                 dispatched += event["dispatched"]
                 if index > 1 and event["dispatched"]:
                     recovered = True
-                event.update(status="completed" if result.success else "rejected",
-                             reason=result.reason, rejected_index=result.rejected_index,
+                event.update(reason=result.reason, rejected_index=result.rejected_index,
                              dropped=result.dropped_count)
                 if not result.success:
+                    event["status"] = "rejected"
                     break
                 needs_replan = False
-                completed += 1
+                if max_steps < ACTION_HORIZON:
+                    event["status"] = "partial"
+                else:
+                    event["status"] = "completed"
+                    completed += 1
             except _Expired:
                 event.update(status="expired", dropped=ACTION_HORIZON)
                 if event["dispatched"] or not np.array_equal(before, controller.data.ctrl):

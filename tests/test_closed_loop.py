@@ -237,3 +237,49 @@ def test_adaptive_rejects_malformed_reply_before_scaling(scene, cameras, tmp_pat
     with pytest.raises(ValueError, match="DROID range"):
         _replay(scene, cameras, tmp_path / "invalid", [bad])
     np.testing.assert_array_equal(ctrl.data.ctrl, before)
+
+
+def test_partial_packet_uses_fresh_observation(scene, cameras, tmp_path):
+    # Repeat a recorded forecast to deliberately approach the workspace boundary.
+    path = tmp_path / "partial"
+    hold = np.zeros_like(RECORDED)
+    count, obs, events = _replay(scene, cameras, path, [RECORDED] * 3 + [hold])
+    assert [e["status"] for e in events] == ["completed", "completed", "partial", "completed"]
+    partial = events[2]
+    assert partial["arm_scale"] == .0625
+    assert partial["attempts"][-1]["rejected_index"] >= 3
+    assert partial["dispatched"] == 3 and partial["dropped"] == 12
+    assert count == 48
+    assert events[3]["sim_time"] - partial["sim_time"] == pytest.approx(.2)
+    for key in (JOINTS, WRIST, EXTERIOR):
+        assert not np.array_equal(obs[2][key], obs[3][key])
+    rows = [json.loads(s) for s in (path / "actions.jsonl").read_text().splitlines()]
+    rows = [row for row in rows if row["packet_index"] == 2]
+    assert [r["status"] for r in rows] == ["accepted"] * 3 + ["dropped"] * 12
+    np.testing.assert_array_equal([r["raw_action"] for r in rows], RECORDED)
+
+
+def test_partial_packet_stops_before_first_failure(scene, cameras, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    ctrl, adapter = scene
+    original = adapter.project_action
+
+    def blocked(q, targets, action, **kwargs):
+        if action.delta_q[0] < 0:
+            return q, SimpleNamespace(success=False, reason="no_progress")
+        return original(q, targets, action, **kwargs)
+
+    monkeypatch.setattr(adapter, "project_action", blocked)
+    hold = np.zeros_like(RECORDED)
+    packet = hold.copy()
+    packet[0, 0] = .01
+    packet[1, 0] = -.01
+    packet[1:, 7] = 1
+    path = tmp_path / "one"
+    count, _, events = _replay(scene, cameras, path, [hold, packet, hold])
+    assert events[1]["status"] == "partial" and events[1]["dispatched"] == 1
+    assert events[1]["dropped"] == 14 and count == 31
+    rows = [json.loads(s) for s in (path / "actions.jsonl").read_text().splitlines()]
+    assert all(r.get("gripper_target", 0) == 0 for r in rows)
+    assert ctrl.get_gripper_target() == 0
