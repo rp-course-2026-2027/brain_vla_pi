@@ -6,14 +6,17 @@ python=${VLA_PYTHON:-.venv/bin/python}
 backend=openpi
 packets=5
 probe=true
+adaptive=false
 while (( $# )); do
     case "$1" in
         --mock) backend=deterministic ;;
+        --adaptive) adaptive=true ;;
         --clean) probe=false; packets=15 ;;
         --help)
-            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean]'
+            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive]'
             echo 'Default: warm up OpenPI, run 5 packets with a delayed second reply, save video and logs in outputs/.'
             echo '--mock uses the deterministic policy without a server. --clean runs 15 packets without added delay.'
+            echo '--adaptive checks all 15 steps before moving and reduces arm motion if needed.'
             echo 'Overrides: VLA_PYTHON, OPENPI_PORT, MUJOCO_GL.'
             exit 0 ;;
         *) echo "Unknown option: $1. See scripts/run_experiment.sh --help" >&2; exit 2 ;;
@@ -36,6 +39,9 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 
 args=(--backend "$backend" --packets "$packets" --max-age-ms 500 --video)
+if [[ $adaptive == true ]]; then
+    args+=(--adaptive)
+fi
 if [[ $probe == true ]]; then
     args+=(--probe-late)
 fi

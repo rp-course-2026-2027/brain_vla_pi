@@ -7,15 +7,36 @@ import numpy as np
 from execution.chunk_executor import ChunkExecutor
 from execution.execution_log import PacketTrace
 from kinematics.droid_actions import DT, ACTION_HORIZON
-from vla.contracts import JOINTS
+from vla.contracts import JOINTS, validate_response
 
 
 class _Expired(Exception):
     """The first target was not ready within the dispatch budget."""
 
 
+def _plan_packet(executor, reply, seed, targets, check_age, event):
+    """Try complete trajectories without touching the simulation or the gripper command."""
+    raw = validate_response(reply)["actions"]
+    event["attempts"] = []
+    for scale in (1.0, .5, .25, .125, .0625):
+        candidate = raw.copy()
+        candidate[:, :7] *= scale
+        plan = executor.execute(candidate, seed, targets, on_command=lambda _: check_age())
+        event["attempts"].append(dict(scale=scale, reason=plan.reason,
+                                      rejected_index=plan.rejected_index))
+        check_age()
+        if plan.success:
+            event["arm_scale"] = scale
+            return candidate
+        # Never repair malformed policy output by shrinking it.
+        if not (plan.reason.startswith("ik_failed:") or
+                plan.reason == "invalid_action: Action exceeds joint limits"):
+            raise ValueError(plan.reason)
+    return None
+
+
 def run_loop(policy, adapter, controller, observe, directory, *, packets, max_age_ms,
-             probe_late=False, record=None):
+             probe_late=False, record=None, adaptive=False):
     """Reject expired replies before dispatch. Simulation pauses during inference."""
     if packets < 1 or not np.isfinite(max_age_ms) or max_age_ms <= 0:
         raise ValueError("Expected positive packets and max_age_ms")
@@ -27,6 +48,7 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
     dispatched = 0
     recovered = False
     completed = 0
+    needs_replan = False
     dt = controller.timestep
     with (directory / "packets.jsonl").open("w", encoding="utf-8") as log:
         for index in range(packets):
@@ -66,11 +88,30 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                     if record:
                         record()
 
-                result = executor.execute(
-                    reply["actions"], seed, controller.get_arm_targets(), dispatch,
-                    trace=PacketTrace(directory / "actions.jsonl", index, "feedback",
-                                      adapter.robot, controller),
-                )
+                targets = controller.get_arm_targets()
+                actions = reply["actions"]
+                trace = PacketTrace(directory / "actions.jsonl", index, "feedback",
+                                    adapter.robot, controller,
+                                    original_actions=actions if adaptive else None)
+                if adaptive:
+                    actions = _plan_packet(executor, reply, seed, targets, check_age, event)
+                    if actions is None:
+                        # Discard the whole prediction. Allow one new measurement and retry.
+                        retry = not needs_replan and index + 1 < packets
+                        event.update(status="replan" if retry else "rejected",
+                                     reason=event["attempts"][-1]["reason"], dropped=ACTION_HORIZON)
+                        trace.drop_packet(event["reason"])
+                        if not np.array_equal(before, controller.data.ctrl):
+                            raise RuntimeError("Controls changed during preflight")
+                        if not retry:
+                            break
+                        needs_replan = True
+                        controller.simulate(DT)
+                        if record:
+                            record()
+                        continue
+                    trace.meta["arm_scale"] = event["arm_scale"]
+                result = executor.execute(actions, seed, targets, dispatch, trace=trace)
                 seed = result.final_q_panda
                 dispatched += event["dispatched"]
                 if index > 1 and event["dispatched"]:
@@ -80,6 +121,7 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                              dropped=result.dropped_count)
                 if not result.success:
                     break
+                needs_replan = False
                 completed += 1
             except _Expired:
                 event.update(status="expired", dropped=ACTION_HORIZON)
@@ -100,6 +142,7 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                 print(line, file=log, flush=True)
                 print(line, flush=True)
 
-    if event["status"] == "rejected" or completed < min(2, packets) or (probe_late and not recovered):
+    if (event["status"] == "rejected" or needs_replan or completed < min(2, packets)
+            or (probe_late and not recovered)):
         raise RuntimeError(f"Loop incomplete, see {directory}/packets.jsonl")
     return dispatched

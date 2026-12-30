@@ -117,7 +117,8 @@ def test_inference_error_stops_before_dispatch(scene, tmp_path, failure):
     np.testing.assert_array_equal(before, ctrl.data.ctrl)
 
 
-def test_expires_during_first_projection(scene, tmp_path, monkeypatch):
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_expires_during_first_projection(scene, tmp_path, monkeypatch, adaptive):
     """An on-time reply may still be stale when the first IK is ready."""
     from types import SimpleNamespace
     from execution import closed_loop
@@ -136,8 +137,103 @@ def test_expires_during_first_projection(scene, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="incomplete"):
         run_loop(create_policy(), adapter, ctrl,
                  lambda q: capture(ctrl, adapter, q, TestCamera(), TestCamera(), PROMPT),
-                 path, packets=1, max_age_ms=100)
+                 path, packets=1, max_age_ms=100, adaptive=adaptive)
     event = json.loads((path / "packets.jsonl").read_text())
     assert event["latency_ms"] == 0 and event["age_ms"] == 100
     assert event["status"] == "expired" and event["dispatched"] == 0
     assert event["ctrl_unchanged"]
+
+
+# First pi05_droid packet from the Dec 30 one-cube run. Keep float32 precision.
+RECORDED = np.array([
+    [0.16917424, 0.05262698, -0.039386477, 0.58924884, -0.19245455, -0.08644933, 0.5334863, 0.017560147],
+    [0.18169488, 0.081333205, -0.019139837, 0.65290207, -0.16384031, -0.06547622, 0.5814153, 0.017549867],
+    [0.20547679, 0.14119469, 0.0044792495, 0.7045043, -0.09907626, -0.0077594775, 0.62972224, 0.01902732],
+    [0.22393668, 0.20736304, 0.027265789, 0.75081253, -0.032431673, 0.05559349, 0.67554545, 0.016881652],
+    [0.22030039, 0.28337428, 0.045407504, 0.77186185, 0.020133154, 0.104072414, 0.7055189, 0.024143182],
+    [0.20963423, 0.3577007, 0.06441869, 0.766191, 0.054480314, 0.122667566, 0.7099192, 0.02544591],
+    [0.19438371, 0.405156, 0.06822627, 0.7550873, 0.07812513, 0.10857058, 0.6842239, 0.026981825],
+    [0.16927874, 0.4430634, 0.071901046, 0.6998783, 0.09431192, 0.08460993, 0.6368038, 0.028367506],
+    [0.14150274, 0.46172792, 0.06199116, 0.6393023, 0.08824569, 0.05195055, 0.55823106, 0.02020082],
+    [0.118598185, 0.45012316, 0.04718422, 0.55770737, 0.07947695, 0.00863734, 0.48709375, 0.018905066],
+    [0.017480232, 0.012454839, -0.033376724, 0.023779364, 0.010415507, -0.022767004, 0.009774802, 0.016312392],
+    [0.01120059, 0.008077827, -0.028381947, 0.010474673, 0.017319353, -0.024275497, -0.0026553909, 0.014913035],
+    [0.008462231, 0.00676688, -0.031219212, 0.0054655364, 0.007968837, -0.021483846, -0.017961316, 0.017064454],
+    [0.012575302, 0.0030580908, -0.02464034, 0.00288146, 0.0089684995, -0.02016418, -0.010317917, 0.015859546],
+    [0.012763848, 0.00015870697, -0.027887557, -0.004213055, 0.013389349, -0.02608893, -0.020270025, 0.02241955],
+], dtype=np.float32)
+
+
+def _replay(scene, cameras, path, replies):
+    ctrl, adapter = scene
+    observations = []
+    packets = iter(replies)
+
+    class Replay:
+        def infer(self, obs):
+            observations.append(obs)
+            return {"actions": next(packets)}
+
+    def observe(seed):
+        return capture(ctrl, adapter, seed, *cameras, PROMPT)
+
+    count = run_loop(Replay(), adapter, ctrl, observe, path, packets=len(replies),
+                     max_age_ms=2000, adaptive=True)
+    events = [json.loads(s) for s in (path / "packets.jsonl").read_text().splitlines()]
+    return count, observations, events
+
+
+def test_recorded_packet_preflight_and_feedback(scene, cameras, tmp_path):
+    path = tmp_path / "run"
+    original = RECORDED.copy()
+    count, obs, events = _replay(scene, cameras, path, [original, np.zeros_like(original)])
+    assert count == 30
+    np.testing.assert_array_equal(original, RECORDED)
+    assert events[0]["attempts"][0]["rejected_index"] == 2
+    assert events[0]["arm_scale"] == .125 and events[1]["arm_scale"] == 1
+    assert not np.array_equal(obs[0][JOINTS], obs[1][JOINTS])
+    assert not np.array_equal(obs[0][WRIST], obs[1][WRIST])
+    rows = [json.loads(s) for s in (path / "actions.jsonl").read_text().splitlines()]
+    assert len(rows) == 30
+    np.testing.assert_array_equal([r["raw_action"] for r in rows[:15]], RECORDED)
+    planned = np.array([r["planned_action"] for r in rows[:15]])
+    np.testing.assert_array_equal(planned[:, :7], RECORDED[:, :7] * .125)
+    np.testing.assert_array_equal(planned[:, 7], RECORDED[:, 7])
+
+
+def test_adaptive_replans_once_without_partial_dispatch(scene, cameras, tmp_path, monkeypatch):
+    ctrl, adapter = scene
+    original = adapter.project_action
+    before = ctrl.data.ctrl.copy()
+
+    def blocked(q, targets, action, **kwargs):
+        from types import SimpleNamespace
+        if action.delta_q.any():
+            return q, SimpleNamespace(success=False, reason="no_progress")
+        return original(q, targets, action, **kwargs)
+
+    monkeypatch.setattr(adapter, "project_action", blocked)
+    hold = np.zeros_like(RECORDED)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        _replay(scene, cameras, tmp_path / "stop", [RECORDED, RECORDED, hold])
+    rows = (tmp_path / "stop" / "packets.jsonl").read_text().splitlines()
+    assert [json.loads(s)["status"] for s in rows] == ["replan", "rejected"]
+    drops = (tmp_path / "stop" / "actions.jsonl").read_text().splitlines()
+    assert len(drops) == 30 and all(json.loads(s)["status"] == "dropped" for s in drops)
+    np.testing.assert_array_equal(ctrl.data.ctrl, before)
+
+    count, _, events = _replay(scene, cameras, tmp_path / "retry", [RECORDED, hold, hold])
+    assert [r["status"] for r in events] == ["replan", "completed", "completed"]
+    assert count == 30 and events[0]["dispatched"] == 0 and events[0]["dropped"] == 15
+    assert events[1]["sim_time"] > events[0]["sim_time"]
+    np.testing.assert_array_equal(ctrl.get_arm_targets(), before[ctrl.arm_actuator_ids])
+
+
+def test_adaptive_rejects_malformed_reply_before_scaling(scene, cameras, tmp_path):
+    ctrl, _ = scene
+    before = ctrl.data.ctrl.copy()
+    bad = RECORDED.copy()
+    bad[-1, 0] = 1.01
+    with pytest.raises(ValueError, match="DROID range"):
+        _replay(scene, cameras, tmp_path / "invalid", [bad])
+    np.testing.assert_array_equal(ctrl.data.ctrl, before)

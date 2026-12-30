@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--max-age-ms", type=float, default=500)
     parser.add_argument("--packets", type=int, default=5)
     parser.add_argument("--probe-late", action="store_true", help="Delay packet 1 after receipt")
+    parser.add_argument("--adaptive", action="store_true",
+                        help="Preflight each packet and halve arm steps if needed, down to 1/16")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("outputs"))
     args = parser.parse_args()
@@ -57,7 +59,7 @@ def main():
 
         count = run_loop(policy, adapter, ctrl, observe, folder, packets=args.packets,
                          max_age_ms=args.max_age_ms, probe_late=args.probe_late,
-                         record=record if args.video else None)
+                         record=record if args.video else None, adaptive=args.adaptive)
     print(f"Feedback run complete: {args.backend}, {count} actions dispatched")
 
 
