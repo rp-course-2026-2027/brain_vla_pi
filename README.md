@@ -237,4 +237,17 @@ OpenPI и визуальный контроллер завершили пере�
 .venv/bin/python -m pytest -q tests
 118 тестов прошли. С рендером MuJoCo прошли 37 тестов test_table_motion.py и test_closed_loop.py.
 ./scripts/run_experiment.sh --mock --adaptive --clean
-60 пакетов, 120 действий, loop_complete=true, picked=false, placed=false. Для рендера использован локальный адаптер CGL. Заглушка удерживает руку. Новый интервал с живой π₀.₅ ещё не проверен.
+60 пакетов, 120 действий, loop_complete=true, picked=false, placed=false. Для рендера использован локальный адаптер CGL. Заглушка удерживает руку.
+
+Сервер вуза, 31.12.2026, ba9affe, π₀.₅ DROID и TidyBot в MuJoCo
+.venv/bin/python -m pytest tests -q
+118 тестов прошли за 8,22 с.
+
+./scripts/run_experiment.sh --clean
+Без визуальной помощи и масштабирования. После 8 действий проверка отклонила пятый пакет из-за ожидаемого контакта left_pad1 со столом. Медиана задержки 57,55 мс. Минимальное расстояние от центра захвата до кубика 34,4 мм. RuntimeError: Loop incomplete. loop_complete=false, picked=false, placed=false.
+
+./scripts/run_experiment.sh --adaptive --clean
+Без визуальной помощи, с адаптивным ограничением движений. 60 пакетов, 110 действий, медиана задержки 57,19 мс. Минимальное расстояние до кубика 31,5 мм. Контроллер скорректировал движение у стола в 33 пакетах. При предварительной проверке отклонено 239 вариантов движения из-за риска столкновения. Клиент отбросил 7 ответов за выход из диапазона DROID. Цикл завершился, кубик остался на столе в 180 мм от центра цели. loop_complete=true, picked=false, placed=false.
+
+Отложенная задача
+Добиться переноса кубика без --assist. Проверить соответствие высоты пальцев Panda и TidyBot над столом и момент закрытия захвата. Критерий успеха в metrics.json при запуске с OpenPI без заданной траектории и программного управления пальцами — visual_assist=false, loop_complete=true, picked=true, placed=true.
