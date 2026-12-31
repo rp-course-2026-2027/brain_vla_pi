@@ -1,9 +1,10 @@
 """Acceptance tests for #7. No GPU, network listener or ROS required."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 import json
 import os
 import socket
+import sys
 import time
 
 import msgpack
@@ -16,16 +17,20 @@ from websockets.sync.server import ServerConnection
 
 from execution.closed_loop import run_loop
 from execution.live_scene import capture, cube_scene
+from execution.task_metrics import TaskMetrics
+from kinematics.inverse import solve_ik
 from kinematics.forward import RobotKinematics
 from kinematics.retargeting import MotionRetargeter
 from vla import create_policy, openpi_client
-from vla.contracts import JOINTS, WRIST, EXTERIOR
+from vla.contracts import GRIPPER, JOINTS, WRIST, EXTERIOR
+from vla.observations import load_observation
+from scripts import run_closed_loop
 from vla_mock.policy import PROMPT
 
 
 @pytest.fixture
 def scene():
-    ctrl = cube_scene()
+    ctrl = cube_scene(baseline=True)  # Recorded packets use the original pose.
     adapter = MotionRetargeter(RobotKinematics("panda.yaml"), RobotKinematics("tidybot.yaml"))
     assert ctrl.model.site("blue_target").group[0] == 0
     return ctrl, adapter
@@ -283,3 +288,100 @@ def test_partial_packet_stops_before_first_failure(scene, cameras, tmp_path, mon
     rows = [json.loads(s) for s in (path / "actions.jsonl").read_text().splitlines()]
     assert all(r.get("gripper_target", 0) == 0 for r in rows)
     assert ctrl.get_gripper_target() == 0
+
+
+def test_pick_ready_and_task_metrics():
+    # A scripted trajectory checks physical contacts, independently of inference.
+    ctrl = cube_scene()
+    metrics = TaskMetrics(ctrl)
+    start = metrics.summary()
+    assert .08 < start["start_distance_m"] < .11
+    assert start["final_xy_error_m"] < .005
+    assert not start["picked"] and not start["placed"]
+
+    robot = RobotKinematics("tidybot.yaml")
+    q = ctrl.get_arm_targets()
+    pos, rotation = robot.forward(q)
+    for target, grip in [
+        ([.553, -.085, .417], 0), ([.553, -.085, .417], 1),
+        ([.553, -.085, .490], 1), ([.553, .095, .490], 1),
+        ([.553, .095, .417], 1), ([.553, .095, .417], 0),
+    ]:
+        for point in np.linspace(pos, target, 31)[1:]:
+            ik = solve_ik(robot, point, rotation, q)
+            assert ik.success
+            q = ik.q
+            ctrl.set_targets(q, grip)
+            ctrl.simulate(1 / 15)
+            metrics.sample()
+        pos = target
+        if grip:
+            assert not metrics.summary()["placed"]
+    result = metrics.summary()
+    assert result["picked"] and result["placed"]
+    assert result["max_lift_m"] > .05
+    assert result["final_target_xy_m"] < .02
+
+
+def test_lift_without_contact_is_not_a_pick():
+    ctrl = cube_scene()
+    metrics = TaskMetrics(ctrl)
+    joint = ctrl.model.body("cube_red_1").jntadr[0]
+    ctrl.data.qpos[ctrl.model.jnt_qposadr[joint] + 2] += .04
+    mujoco.mj_forward(ctrl.model, ctrl.data)
+    metrics.sample()
+    assert metrics.summary()["max_lift_m"] == pytest.approx(.04)
+    assert not metrics.summary()["picked"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_loop_artifacts_without_video(tmp_path, monkeypatch, fail):
+    if os.getenv("VLA_RENDER_TEST") != "1":
+        monkeypatch.setattr(mujoco, "Renderer", lambda *args: nullcontext(TestCamera()))
+
+    class Policy:
+        def infer(self, obs):
+            directory, = tmp_path.iterdir()
+            saved = load_observation(directory / "first_observation.npz")
+            for key in obs:
+                np.testing.assert_array_equal(saved[key], obs[key])
+            assert saved[GRIPPER].dtype == saved[JOINTS].dtype == np.float32
+            assert saved["prompt"] == PROMPT
+            if os.getenv("VLA_RENDER_TEST") == "1":
+                for key in (WRIST, EXTERIOR):
+                    r, g, b = saved[key].astype(float).transpose(2, 0, 1)
+                    assert np.count_nonzero((r > 90) & (r > g * 2) & (r > b * 2)) > 40
+                r, g, b = saved[EXTERIOR].astype(float).transpose(2, 0, 1)
+                assert np.count_nonzero((b > 90) & (b > r * 2) & (b > g * 1.5)) > 400
+            if fail:
+                raise TimeoutError("test timeout")
+            return {"actions": np.zeros((15, 8), dtype=np.float32)}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(run_closed_loop, "create_policy", lambda *a, **kw: Policy())
+    monkeypatch.setattr(sys, "argv", ["loop", "--output", str(tmp_path), "--packets", "1"])
+    if fail:
+        with pytest.raises(TimeoutError, match="test timeout"):
+            run_closed_loop.main()
+    else:
+        run_closed_loop.main()
+    directory, = tmp_path.iterdir()
+    assert (directory / "input.png").is_file()
+    metrics = json.loads((directory / "metrics.json").read_text())
+    assert metrics["loop_complete"] == (not fail)
+    assert not metrics["picked"] and not metrics["placed"]
+    assert metrics["dispatched"] == (0 if fail else 15)
+    assert len((directory / "trajectory.jsonl").read_text().splitlines()) == metrics["dispatched"] + 1
+
+
+def test_black_frame_rejected_before_inference(scene):
+    ctrl, adapter = scene
+
+    class BlackCamera(TestCamera):
+        def render(self):
+            return np.zeros((180, 320, 3), dtype=np.uint8)
+
+    with pytest.raises(ValueError, match="Black RGB"):
+        capture(ctrl, adapter, adapter.panda.q_home, BlackCamera(), TestCamera(), PROMPT)

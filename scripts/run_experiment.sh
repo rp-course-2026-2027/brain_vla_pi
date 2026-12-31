@@ -7,16 +7,19 @@ backend=openpi
 packets=5
 probe=true
 adaptive=false
+baseline=false
 while (( $# )); do
     case "$1" in
         --mock) backend=deterministic ;;
         --adaptive) adaptive=true ;;
+        --baseline) baseline=true ;;
         --clean) probe=false; packets=15 ;;
         --help)
-            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive]'
+            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive] [--baseline]'
             echo 'Default: warm up OpenPI, run 5 packets with a delayed second reply, save video and logs in outputs/.'
             echo '--mock uses the deterministic policy without a server. --clean runs 15 packets without added delay.'
             echo '--adaptive tries full packets at reduced scales, then up to 3 reachable steps before replanning.'
+            echo '--baseline restores the original inspection pose and camera views.'
             echo 'Overrides: VLA_PYTHON, OPENPI_PORT, MUJOCO_GL.'
             exit 0 ;;
         *) echo "Unknown option: $1. See scripts/run_experiment.sh --help" >&2; exit 2 ;;
@@ -39,6 +42,9 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 
 args=(--backend "$backend" --packets "$packets" --max-age-ms 500 --video)
+if [[ $baseline == true ]]; then
+    args+=(--baseline)
+fi
 if [[ $adaptive == true ]]; then
     args+=(--adaptive)
 fi

@@ -7,14 +7,19 @@ import mujoco
 import numpy as np
 
 from execution.tidybot_controller import DEFAULT_MODEL_PATH, TidyBotController
-from vla.contracts import EXTERIOR, GRIPPER, JOINTS, WRIST
+from vla.contracts import EXTERIOR, GRIPPER, JOINTS, WRIST, validate_observation
 from vla.observations import resize_rgb
 from vla_mock.policy import panda_positions
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Joint angles (rad) from TidyBot IK at (0.55, -0.085, 0.509) m with
+# the inspection orientation. Fixed at reset, independent of live cube state.
+PICK_READY = np.array([-.06908852, .75097543, 3.55886411, -1.30013935,
+                       -.29367968, -1.17804351, .36623962])
 
-def cube_scene():
+
+def cube_scene(*, baseline=False):
     # Keep the existing TidyBot controller's body, actuator and keyframe names.
     robot = ET.parse(DEFAULT_MODEL_PATH.with_name("tidybot.xml"))
     robot.find("compiler").set("meshdir", str(DEFAULT_MODEL_PATH.parent / "assets"))
@@ -25,6 +30,14 @@ def cube_scene():
             world.append(element)
     # Menagerie defaults sites to hidden group 4. Only expose the task marker.
     world.find("site[@name='blue_target']").set("group", "0")
+    if not baseline:
+        world.find("body[@name='camera_target']").set("pos", "0.55 0 0.47")
+        world.find("camera[@name='external_rgb']").attrib.update(
+            pos="0.975 -0.19 0.73", fovy="38")
+        wrist = world.find(".//camera[@name='wrist']")
+        del wrist.attrib["quat"]
+        wrist.set("xyaxes", "-1 0 0 0 -0.92 -0.4")
+        wrist.attrib.update(pos="0 -0.067 -0.094", fovy="49")
     for joint in scene.find("equality"):
         joint.set("joint1", joint.get("joint1").removeprefix("robot/"))
         robot.find("equality").append(joint)
@@ -39,13 +52,16 @@ def cube_scene():
         robot.write(path, encoding="utf-8")
         controller = TidyBotController(path)
 
-    # Initialize once at the recorded inspection pose. Never replay recorded RGB.
-    with np.load(ROOT / "data/one_cube.npz", allow_pickle=False) as recording:
-        names = [n.split("/")[-1] for n in recording["joint_names"]]
-        if names != controller.ARM_JOINT_NAMES:
-            raise ValueError("Unexpected joint order in inspection pose")
-        q = recording["joint_position_rad"][0]
-        controller.set_targets(q, float(recording["gripper_closure"][0]))
+    if baseline:
+        with np.load(ROOT / "data/one_cube.npz", allow_pickle=False) as recording:
+            names = [n.split("/")[-1] for n in recording["joint_names"]]
+            if names != controller.ARM_JOINT_NAMES:
+                raise ValueError("Unexpected joint order in inspection pose")
+            q = recording["joint_position_rad"][0]
+            controller.set_targets(q, float(recording["gripper_closure"][0]))
+    else:
+        q = PICK_READY
+        controller.set_targets(q, 0.)
     controller.data.qpos[controller.arm_qpos_indices] = q
     mujoco.mj_forward(controller.model, controller.data)
     controller.simulate(.5)
@@ -58,10 +74,17 @@ def capture(controller, adapter, seed, wrist, exterior, prompt):
     exterior.update_scene(controller.data, camera="external_rgb")
     q = panda_positions(adapter, controller.get_arm_positions(), seed)
     grip = adapter.robot_gripper_to_droid(controller.get_gripper_position())
-    return {
+    observation = {
         WRIST: resize_rgb(wrist.render()),
         EXTERIOR: resize_rgb(exterior.render()),
         JOINTS: q.astype(np.float32),
         GRIPPER: np.array([grip], dtype=np.float32),
         "prompt": prompt,
     }
+    validate_observation(observation)
+    if np.any(q < adapter.panda.q_min) or np.any(q > adapter.panda.q_max):
+        raise ValueError("Measured Panda state outside joint limits")
+    for key in (WRIST, EXTERIOR):
+        if not observation[key].any():
+            raise ValueError(f"Black RGB frame: {key}")
+    return observation
