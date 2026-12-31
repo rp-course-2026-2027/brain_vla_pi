@@ -7,6 +7,8 @@ import mujoco
 import numpy as np
 
 from execution.tidybot_controller import DEFAULT_MODEL_PATH, TidyBotController
+from kinematics.forward import RobotKinematics
+from kinematics.retargeting import MotionRetargeter
 from vla.contracts import EXTERIOR, GRIPPER, JOINTS, WRIST, validate_observation
 from vla.observations import resize_rgb
 from vla_mock.policy import panda_positions
@@ -17,6 +19,24 @@ ROOT = Path(__file__).resolve().parents[1]
 # the inspection orientation. Fixed at reset, independent of live cube state.
 PICK_READY = np.array([-.06908852, .75097543, 3.55886411, -1.30013935,
                        -.29367968, -1.17804351, .36623962])
+
+
+class CubeRetargeter(MotionRetargeter):
+    """Align the two physical grippers in the parallel base frames of one_cube."""
+
+    # Both tools approach along local +Z. Right-to-left finger separation
+    # follows Panda +Y and TidyBot +X. Home rotations do not align these axes.
+    _PANDA_IN_TIDY = np.array([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]])
+
+    def __init__(self):
+        super().__init__(RobotKinematics("panda.yaml"), RobotKinematics("tidybot.yaml"))
+        self.offset = self.p_robot_home - self.p_panda_home
+
+    def robot_pose_to_panda(self, position, rotation):
+        return position - self.offset, rotation @ self._PANDA_IN_TIDY
+
+    def panda_pose_to_robot(self, position, rotation):
+        return position + self.offset, rotation @ self._PANDA_IN_TIDY.T
 
 
 def cube_scene(*, baseline=False):

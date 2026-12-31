@@ -52,7 +52,11 @@ class TaskMetrics:
     def save(self, folder, *, loop_complete, baseline):
         packets = [json.loads(line) for line in (folder / "packets.jsonl").read_text().splitlines()]
         timings = [p["latency_ms"] for p in packets if "latency_ms" in p]
+        attempts = [a["reason"] for packet in packets for a in packet.get("attempts", [])]
         summary = dict(scene="baseline" if baseline else "pick_ready", loop_complete=loop_complete,
+                       horizon=packets[0]["horizon"] if packets else None,
+                       collision_rejections=sum(s.startswith("collision:") for s in attempts),
+                       reverse_ik_rejections=sum(s.startswith("reverse_ik:") for s in attempts),
                        packets=len(packets), dispatched=sum(p["dispatched"] for p in packets),
                        median_latency_ms=float(np.median(timings)) if timings else None,
                        **self.summary())

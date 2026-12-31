@@ -8,17 +8,24 @@ packets=5
 probe=true
 adaptive=false
 baseline=false
+horizon=8
 while (( $# )); do
     case "$1" in
         --mock) backend=deterministic ;;
         --adaptive) adaptive=true ;;
         --baseline) baseline=true ;;
+        --horizon)
+            [[ $# -ge 2 ]] || { echo "Missing horizon (1-15)" >&2; exit 2; }
+            horizon=$2
+            [[ $horizon =~ ^([1-9]|1[0-5])$ ]] || { echo "Expected horizon 1-15" >&2; exit 2; }
+            shift ;;
         --clean) probe=false; packets=15 ;;
         --help)
-            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive] [--baseline]'
+            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive] [--baseline] [--horizon N]'
             echo 'Default: warm up OpenPI, run 5 packets with a delayed second reply, save video and logs in outputs/.'
             echo '--mock uses the deterministic policy without a server. --clean runs 15 packets without added delay.'
-            echo '--adaptive tries full packets at reduced scales, then up to 3 reachable steps before replanning.'
+            echo '--horizon N requests a fresh observation after at most N steps (default 8, range 1-15).'
+            echo '--adaptive tries the requested horizon at reduced scales, then up to 3 reachable steps before replanning.'
             echo '--baseline restores the original inspection pose and camera views.'
             echo 'Overrides: VLA_PYTHON, OPENPI_PORT, MUJOCO_GL.'
             exit 0 ;;
@@ -41,7 +48,7 @@ if [[ $(uname -s) == Linux ]]; then
     export MUJOCO_GL=${MUJOCO_GL:-egl}
 fi
 
-args=(--backend "$backend" --packets "$packets" --max-age-ms 500 --video)
+args=(--backend "$backend" --packets "$packets" --max-age-ms 500 --horizon "$horizon" --video)
 if [[ $baseline == true ]]; then
     args+=(--baseline)
 fi

@@ -16,7 +16,8 @@ from websockets.sync.client import unix_connect
 from websockets.sync.server import ServerConnection
 
 from execution.closed_loop import run_loop
-from execution.live_scene import capture, cube_scene
+from execution.execution_log import measured_pose
+from execution.live_scene import CubeRetargeter, capture, cube_scene
 from execution.task_metrics import TaskMetrics
 from kinematics.inverse import solve_ik
 from kinematics.forward import RobotKinematics
@@ -96,10 +97,10 @@ def test_late_response_does_not_reach_actuators(scene, cameras, tmp_path, monkey
         task.result(timeout=6)
 
     rows = [json.loads(line) for line in (path / "packets.jsonl").read_text().splitlines()]
-    assert [r["dispatched"] for r in rows] == [15, 0, 15]
+    assert [r["dispatched"] for r in rows] == [8, 0, 8]
     assert rows[1]["latency_ms"] >= 250 and rows[1]["status"] == "expired"
     assert rows[1]["ctrl_unchanged"] and rows[1]["dropped"] == 15
-    assert count == 30 and ctrl.get_gripper_target() == 0
+    assert count == 16 and ctrl.get_gripper_target() == 0
     assert states[0] != states[1] and frames[0] != frames[1]
     actions = [json.loads(s) for s in (path / "actions.jsonl").read_text().splitlines()]
     assert {a["packet_index"] for a in actions} == {0, 2}
@@ -183,7 +184,7 @@ def _replay(scene, cameras, path, replies):
         return capture(ctrl, adapter, seed, *cameras, PROMPT)
 
     count = run_loop(Replay(), adapter, ctrl, observe, path, packets=len(replies),
-                     max_age_ms=2000, adaptive=True)
+                     max_age_ms=2000, adaptive=True, horizon=15)
     events = [json.loads(s) for s in (path / "packets.jsonl").read_text().splitlines()]
     return count, observations, events
 
@@ -372,7 +373,7 @@ def test_loop_artifacts_without_video(tmp_path, monkeypatch, fail):
     metrics = json.loads((directory / "metrics.json").read_text())
     assert metrics["loop_complete"] == (not fail)
     assert not metrics["picked"] and not metrics["placed"]
-    assert metrics["dispatched"] == (0 if fail else 15)
+    assert metrics["dispatched"] == (0 if fail else 8)
     assert len((directory / "trajectory.jsonl").read_text().splitlines()) == metrics["dispatched"] + 1
 
 
@@ -385,3 +386,130 @@ def test_black_frame_rejected_before_inference(scene):
 
     with pytest.raises(ValueError, match="Black RGB"):
         capture(ctrl, adapter, adapter.panda.q_home, BlackCamera(), TestCamera(), PROMPT)
+
+
+@pytest.mark.parametrize("baseline", [False, True])
+def test_tool_axes_and_pose_round_trip(baseline):
+    ctrl = cube_scene(baseline=baseline)
+    adapter = CubeRetargeter()
+    point, rotation = measured_pose(ctrl, adapter.robot)
+    for measured, fk in zip((point, rotation), adapter.robot.forward(ctrl.get_arm_positions())):
+        np.testing.assert_allclose(measured, fk, atol=1e-8)
+    result = adapter.robot_to_panda(ctrl.get_arm_positions(), q_initial=adapter.panda.q_home)
+    assert result.success
+    pp, pr = adapter.panda.forward(result.q)
+    # Check physical finger directions, not just two mutually inverse matrices.
+    fingers = adapter.panda.data.body("left_finger").xpos - adapter.panda.data.body("right_finger").xpos
+    pads = ctrl.data.body("left_pad").xpos - ctrl.data.body("right_pad").xpos
+    assert np.dot(fingers, pads) / (np.linalg.norm(fingers) * np.linalg.norm(pads)) > .999
+    assert np.dot(pr[:, 2], rotation[:, 2]) > .999
+    target, orientation = adapter.panda_pose_to_robot(pp, pr)
+    np.testing.assert_allclose(target, point, atol=1e-4)
+    np.testing.assert_allclose(orientation, rotation, atol=1e-3)
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_table_collision_checked_before_dispatch(tmp_path, adaptive):
+    ctrl = cube_scene()
+    adapter = CubeRetargeter()
+    original = ctrl.data.ctrl.copy(), ctrl.data.qpos.copy(), ctrl.data.time
+    path = tmp_path / "run"
+
+    class Down:
+        def infer(self, obs):
+            actions = np.zeros((15, 8), np.float32)
+            actions[:, 1] = .2  # Rotates the arm into the table within eight steps.
+            return {"actions": actions}
+
+    def run():
+        return run_loop(Down(), adapter, ctrl,
+                        lambda q: capture(ctrl, adapter, q, TestCamera(), TestCamera(), PROMPT),
+                        path, packets=1, max_age_ms=2000, adaptive=adaptive)
+
+    if adaptive:
+        assert run() == 8
+        assert ctrl.data.time - original[2] == pytest.approx(.534)
+    else:
+        with pytest.raises(RuntimeError, match="incomplete"):
+            run()
+        np.testing.assert_array_equal(original[0], ctrl.data.ctrl)
+        np.testing.assert_array_equal(original[1], ctrl.data.qpos)
+        assert ctrl.data.time == original[2]
+    event = json.loads((path / "packets.jsonl").read_text())
+    assert "collision:" in event["attempts"][0]["reason"]
+    assert "table" in event["attempts"][0]["reason"]
+    if adaptive:
+        assert event["arm_scale"] < 1 and event["status"] == "completed"
+        assert event["dropped"] == 7
+    else:
+        assert event["dispatched"] == 0 and event["status"] == "rejected"
+
+
+def test_reverse_ik_failure_never_reaches_actuators(scene, tmp_path, monkeypatch):
+    ctrl, adapter = scene
+    before = ctrl.data.ctrl.copy()
+    initial_time = ctrl.data.time
+    obs = capture(ctrl, adapter, adapter.panda.q_home, TestCamera(), TestCamera(), PROMPT)
+
+    def blocked(*args, **kwargs):
+        raise RuntimeError("Panda IK: max_iterations")
+
+    monkeypatch.setattr("execution.preflight.panda_positions", blocked)
+    path = tmp_path / "run"
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run_loop(create_policy(), adapter, ctrl, lambda seed: obs, path, packets=1,
+                 max_age_ms=2000, adaptive=True)
+    event = json.loads((path / "packets.jsonl").read_text())
+    assert event["reason"].startswith("reverse_ik:")
+    assert event["dispatched"] == 0 and ctrl.data.time == initial_time
+    np.testing.assert_array_equal(before, ctrl.data.ctrl)
+
+
+def test_horizon_discards_tail_and_keeps_clock(scene, cameras, tmp_path):
+    ctrl, adapter = scene
+
+    class Hold:
+        def infer(self, obs):
+            packet = np.zeros((15, 8), dtype=np.float32)
+            packet[4:, 7] = 1
+            return {"actions": packet}
+
+    initial_time = ctrl.data.time
+    path = tmp_path / "run"
+    assert run_loop(Hold(), adapter, ctrl, lambda seed: capture(ctrl, adapter, seed, *cameras, PROMPT),
+                    path, packets=3, horizon=4, max_age_ms=2000) == 12
+    assert ctrl.data.time - initial_time == pytest.approx(.8)
+    assert ctrl.get_gripper_target() == 0
+    rows = [json.loads(line) for line in (path / "actions.jsonl").read_text().splitlines()]
+    assert len(rows) == 45
+    assert sum(row["reason"] == "refresh_observation" for row in rows) == 33
+
+
+def test_synchronized_video(tmp_path, monkeypatch):
+    import cv2
+
+    class Camera:
+        def __init__(self, model, height, width):
+            self.size = (height, width, 3)
+
+        def update_scene(self, data, camera):
+            self.value = (190 if camera == "wrist" else 60) + round(15 * data.time)
+
+        def render(self):
+            return np.full(self.size, self.value, np.uint8)
+
+    monkeypatch.setattr(mujoco, "Renderer", lambda *args: nullcontext(Camera(*args)))
+    monkeypatch.setattr(sys, "argv", ["loop", "--output", str(tmp_path), "--packets", "1",
+                                     "--video", "--horizon", "3"])
+    run_closed_loop.main()
+    directory, = tmp_path.iterdir()
+    cap = cv2.VideoCapture(str(directory / "cameras.mp4"))
+    try:
+        assert cap.get(cv2.CAP_PROP_FPS) == pytest.approx(15)
+        for _ in range(3):
+            ok, frame = cap.read()
+            assert ok and frame.shape == (240, 640, 3)
+            assert frame[120, 480].mean() - frame[120, 160].mean() == pytest.approx(130, abs=6)
+        assert not cap.read()[0]
+    finally:
+        cap.release()

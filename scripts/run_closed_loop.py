@@ -8,12 +8,10 @@ import cv2
 import mujoco
 import numpy as np
 
-from execution.closed_loop import run_loop
-from execution.live_scene import capture, cube_scene
+from execution.closed_loop import DEFAULT_HORIZON, run_loop
+from execution.live_scene import CubeRetargeter, capture, cube_scene
 from execution.task_metrics import TaskMetrics
-from kinematics.droid_actions import CONTROL_HZ
-from kinematics.forward import RobotKinematics
-from kinematics.retargeting import MotionRetargeter
+from kinematics.droid_actions import ACTION_HORIZON, CONTROL_HZ
 from vla import create_policy
 from vla.contracts import EXTERIOR, WRIST
 from vla_mock.policy import PROMPT
@@ -27,9 +25,11 @@ def main():
     parser.add_argument("--timeout", type=float, default=120, help="Transport timeout in seconds")
     parser.add_argument("--max-age-ms", type=float, default=500)
     parser.add_argument("--packets", type=int, default=5)
+    parser.add_argument("--horizon", type=int, default=DEFAULT_HORIZON, choices=range(1, ACTION_HORIZON + 1),
+                        help="Steps per observation, default 8 (model returns 15)")
     parser.add_argument("--probe-late", action="store_true", help="Delay packet 1 after receipt")
     parser.add_argument("--adaptive", action="store_true",
-                        help="Try full packets down to 1/16 scale, then up to 3 reachable steps")
+                        help="Try the requested horizon down to 1/16 scale, then up to 3 reachable steps")
     parser.add_argument("--baseline", action="store_true", help="Original pose and cameras")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("outputs"))
@@ -38,7 +38,7 @@ def main():
     print("Run:", folder, flush=True)
     ctrl = cube_scene(baseline=args.baseline)
     metrics = TaskMetrics(ctrl)
-    adapter = MotionRetargeter(RobotKinematics("panda.yaml"), RobotKinematics("tidybot.yaml"))
+    adapter = CubeRetargeter()
     with ExitStack() as stack:
         wrist = stack.enter_context(mujoco.Renderer(ctrl.model, 180, 320))
         exterior = stack.enter_context(mujoco.Renderer(ctrl.model, 240, 320))
@@ -59,27 +59,38 @@ def main():
                 first = False
             return obs
 
-        writer = None
+        writers = {}
 
-        def record():
-            nonlocal writer
-            metrics.sample()
-            if not args.video:
-                return
-            if writer is None:
-                writer = cv2.VideoWriter(str(folder / "exterior.mp4"),
-                                         cv2.VideoWriter_fourcc(*"mp4v"), CONTROL_HZ, (320, 240))
+        def video(name, rgb):
+            if name not in writers:
+                height, width = rgb.shape[:2]
+                writer = cv2.VideoWriter(str(folder / name), cv2.VideoWriter_fourcc(*"mp4v"),
+                                         CONTROL_HZ, (width, height))
                 stack.callback(writer.release)
                 if not writer.isOpened():
-                    raise RuntimeError("Cannot open MP4 writer")
-            exterior.update_scene(ctrl.data, camera="external_rgb")
-            writer.write(cv2.cvtColor(exterior.render(), cv2.COLOR_RGB2BGR))
+                    raise RuntimeError(f"Cannot open {name}")
+                writers[name] = writer
+            writers[name].write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+
+        def record():
+            metrics.sample()
+            if args.video:
+                exterior.update_scene(ctrl.data, camera="external_rgb")
+                wrist.update_scene(ctrl.data, camera="wrist")
+                front = exterior.render()
+                hand = wrist.render()
+                video("exterior.mp4", front)
+                # Center the 16:9 wrist view without stretching it to 4:3.
+                top = (front.shape[0] - hand.shape[0]) // 2
+                padded = np.zeros_like(front)
+                padded[top:top + hand.shape[0]] = hand
+                video("cameras.mp4", np.hstack([front, padded]))
 
         complete = False
         try:
             count = run_loop(policy, adapter, ctrl, observe, folder, packets=args.packets,
                              max_age_ms=args.max_age_ms, probe_late=args.probe_late,
-                             record=record, adaptive=args.adaptive)
+                             record=record, adaptive=args.adaptive, horizon=args.horizon)
             complete = True
         finally:
             if (folder / "packets.jsonl").exists():

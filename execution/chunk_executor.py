@@ -7,6 +7,7 @@ from kinematics.droid_actions import (
     ACTION_HORIZON,
     decode_chunk,
 )
+from kinematics.inverse import IKResult
 from kinematics.retargeting import MotionRetargeter
 from vla.contracts import validate_response
 
@@ -20,6 +21,7 @@ class RobotCommand:
     q_robot: np.ndarray
     gripper_closedness: float
     gripper_target: float
+    ik: IKResult | None = None
 
 
 @dataclass
@@ -179,9 +181,9 @@ class ChunkExecutor:
                 q_robot=q_robot_next.copy(),
                 gripper_closedness=float(action.gripper),
                 gripper_target=float(gripper_target),
+                ik=ik_result,
             )
 
-            # Здесь позднее подключим контроллер MuJoCo.
             if on_command is not None:
                 on_command(command)
 
