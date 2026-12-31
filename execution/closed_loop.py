@@ -6,6 +6,7 @@ import numpy as np
 
 from execution.chunk_executor import ChunkExecutor
 from execution.execution_log import PacketTrace
+from execution.table_motion import NoPath, table_projection
 from execution.preflight import Preview, UnsafeStep, substeps
 from kinematics.droid_actions import ACTION_HORIZON
 from vla.contracts import JOINTS, validate_response
@@ -26,9 +27,8 @@ def _plan_packet(executor, controller, reply, seed, check_age, event, *, adaptiv
     raw = validate_response(reply)["actions"]
     event["attempts"] = []
     horizon = event["horizon"]
-    for scale in (_ARM_SCALES if adaptive else (1.,)):
-        candidate = raw.copy()
-        candidate[:, :7] *= scale
+
+    def preview_candidate(candidate, scale):
         trial = Preview(controller, executor.retargeter)
         safe = []
 
@@ -47,6 +47,14 @@ def _plan_packet(executor, controller, reply, seed, check_age, event, *, adaptiv
         check_age()
         event["attempts"].append(dict(scale=scale, reason=reason,
                                       rejected_index=None if len(safe) == horizon else len(safe)))
+        if scale is None:
+            event["attempts"][-1]["mode"] = "table_projection"
+        return safe, reason
+
+    for scale in (_ARM_SCALES if adaptive else (1.,)):
+        candidate = raw.copy()
+        candidate[:, :7] *= scale
+        safe, reason = preview_candidate(candidate, scale)
         if len(safe) == horizon:
             event["arm_scale"] = scale
             return candidate, safe
@@ -56,11 +64,23 @@ def _plan_packet(executor, controller, reply, seed, check_age, event, *, adaptiv
         if adaptive and scale == _ARM_SCALES[-1] and safe:
             event["arm_scale"] = scale
             return candidate, safe[:_PARTIAL_STEPS]
+    if adaptive and reason.startswith("collision:") and reason.endswith("/ table"):
+        # Shrinking an inward velocity cannot change its direction at a boundary.
+        # Only use a projected command after all scale attempts failed at step 0.
+        try:
+            projected = table_projection(executor.retargeter, controller, seed, raw, horizon)
+        except NoPath as error:
+            event["projection_error"] = str(error)
+        else:
+            safe, reason = preview_candidate(projected, None)
+            if safe:
+                event.update(arm_scale=None, table_projection=True)
+                return projected, safe if len(safe) == horizon else safe[:_PARTIAL_STEPS]
     return None, []
 
 
 def run_loop(policy, adapter, controller, observe, directory, *, packets, max_age_ms,
-             probe_late=False, record=None, adaptive=False, horizon=DEFAULT_HORIZON):
+             probe_late=False, record=None, adaptive=False, horizon=DEFAULT_HORIZON, assist=None):
     """Reject expired replies before dispatch. Simulation pauses during inference."""
     if type(horizon) is not int or not 1 <= horizon <= ACTION_HORIZON:
         raise ValueError("horizon must be an integer from 1 to 15")
@@ -68,6 +88,8 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
         raise ValueError("Expected positive packets and max_age_ms")
     if probe_late and packets < 3:
         raise ValueError("Use at least three packets to test recovery")
+    if assist is not None and (packets != 15 or horizon != 8 or probe_late or adaptive):
+        raise ValueError("Visual assist requires 15 packets, horizon 8, no adaptive scaling or delay probe")
     executor = ChunkExecutor(adapter)
     seed = adapter.panda.q_home
     directory.mkdir(parents=True, exist_ok=False)
@@ -100,6 +122,7 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
             probe = probe_late and index == 1
             event = dict(packet_index=index, sim_time=controller.data.time,
                          policy=type(policy).__name__, max_age_ms=max_age_ms, horizon=horizon,
+                         visual_assist=assist is not None,
                          delay_probe=probe, dispatched=0, status="error")
             start = None
             try:
@@ -120,7 +143,13 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
 
                 check_age()
 
-                actions, commands = _plan_packet(executor, controller, reply, seed, check_age,
+                proposal = reply
+                if assist is not None:
+                    raw = validate_response(reply)["actions"]
+                    proposal = {"actions": assist.plan(controller, adapter, obs, seed, raw, event)}
+                    check_age()
+                # Never advance a scripted phase on a partial or discarded action.
+                actions, commands = _plan_packet(executor, controller, proposal, seed, check_age,
                                                  event, adaptive=adaptive, tick=tick)
                 trace = PacketTrace(directory / "actions.jsonl", index, "feedback",
                                     adapter.robot, controller, original_actions=reply["actions"])
@@ -137,7 +166,9 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                     if not hold(seed, event):
                         break
                     continue
-                trace.meta["arm_scale"] = event["arm_scale"]
+                trace.meta.update(arm_scale=event["arm_scale"],
+                                  table_projection=event.get("table_projection", False),
+                                  assist_phase=event.get("assist_phase"))
                 trace.start(actions)
                 # Send the exact commands that passed the preview, without solving IK again.
                 check_age()
@@ -165,6 +196,8 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                 if event["dispatched"] or not np.array_equal(before, controller.data.ctrl):
                     raise RuntimeError("Controls changed while discarding stale response")
                 event["ctrl_unchanged"] = True
+                if assist is not None:
+                    raise RuntimeError("Visual assist stopped on expired packet")
                 if not hold(seed, event):
                     break
             except Exception as error:

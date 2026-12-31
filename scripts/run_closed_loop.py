@@ -10,6 +10,7 @@ import numpy as np
 
 from execution.closed_loop import DEFAULT_HORIZON, run_loop
 from execution.live_scene import CubeRetargeter, capture, cube_scene
+from execution.table_motion import VisualAssist
 from execution.task_metrics import TaskMetrics
 from kinematics.droid_actions import ACTION_HORIZON, CONTROL_HZ
 from vla import create_policy
@@ -30,10 +31,16 @@ def main():
     parser.add_argument("--probe-late", action="store_true", help="Delay packet 1 after receipt")
     parser.add_argument("--adaptive", action="store_true",
                         help="Try the requested horizon down to 1/16 scale, then up to 3 reachable steps")
+    parser.add_argument("--assist", action="store_true",
+                        help="Use RGB waypoints, programmed grip and policy speed correction")
     parser.add_argument("--baseline", action="store_true", help="Original pose and cameras")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("outputs"))
     args = parser.parse_args()
+    if args.assist and (args.adaptive or args.baseline or args.probe_late or args.horizon != 8 or args.packets != 15):
+        parser.error("--assist needs pick_ready, --packets 15, --horizon 8, no --adaptive or delay probe")
+    if args.assist:
+        print("VISUAL ASSIST: RGB waypoints and scripted grip, model adjusts motion speed.")
     folder = args.output / datetime.now().strftime("loop_%Y%m%d_%H%M%S_%f")
     print("Run:", folder, flush=True)
     ctrl = cube_scene(baseline=args.baseline)
@@ -90,11 +97,14 @@ def main():
         try:
             count = run_loop(policy, adapter, ctrl, observe, folder, packets=args.packets,
                              max_age_ms=args.max_age_ms, probe_late=args.probe_late,
-                             record=record, adaptive=args.adaptive, horizon=args.horizon)
+                             record=record, adaptive=args.adaptive, horizon=args.horizon,
+                             assist=VisualAssist() if args.assist else None)
             complete = True
         finally:
             if (folder / "packets.jsonl").exists():
                 metrics.save(folder, loop_complete=complete, baseline=args.baseline)
+    if args.assist and not metrics.summary()["placed"]:
+        raise SystemExit("Visual assist completed without a confirmed placement. See metrics.json")
     print(f"Feedback run complete: {args.backend}, {count} actions dispatched")
 
 

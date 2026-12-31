@@ -7,12 +7,14 @@ backend=openpi
 packets=5
 probe=true
 adaptive=false
+assist=false
 baseline=false
 horizon=8
 while (( $# )); do
     case "$1" in
         --mock) backend=deterministic ;;
         --adaptive) adaptive=true ;;
+        --assist) assist=true; packets=15; probe=false ;;
         --baseline) baseline=true ;;
         --horizon)
             [[ $# -ge 2 ]] || { echo "Missing horizon (1-15)" >&2; exit 2; }
@@ -21,11 +23,12 @@ while (( $# )); do
             shift ;;
         --clean) probe=false; packets=15 ;;
         --help)
-            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive] [--baseline] [--horizon N]'
+            echo 'Usage: scripts/run_experiment.sh [--mock] [--clean] [--adaptive] [--assist] [--baseline] [--horizon N]'
             echo 'Default: warm up OpenPI, run 5 packets with a delayed second reply, save video and logs in outputs/.'
             echo '--mock uses the deterministic policy without a server. --clean runs 15 packets without added delay.'
             echo '--horizon N requests a fresh observation after at most N steps (default 8, range 1-15).'
             echo '--adaptive tries the requested horizon at reduced scales, then up to 3 reachable steps before replanning.'
+            echo '--assist uses RGB waypoints and scripted grip with policy speed correction. Implies --clean.'
             echo '--baseline restores the original inspection pose and camera views.'
             echo 'Overrides: VLA_PYTHON, OPENPI_PORT, MUJOCO_GL.'
             exit 0 ;;
@@ -49,6 +52,13 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 
 args=(--backend "$backend" --packets "$packets" --max-age-ms 500 --horizon "$horizon" --video)
+if [[ $assist == true ]]; then
+    if [[ $baseline == true || $horizon != 8 || $adaptive == true ]]; then
+        echo "--assist requires default pose, horizon 8 and no --adaptive" >&2
+        exit 2
+    fi
+    args+=(--assist)
+fi
 if [[ $baseline == true ]]; then
     args+=(--baseline)
 fi
