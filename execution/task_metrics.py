@@ -56,6 +56,7 @@ class TaskMetrics:
         summary = dict(scene="baseline" if baseline else "pick_ready", loop_complete=loop_complete,
                        visual_assist=any(p.get("visual_assist") for p in packets),
                        table_projections=sum(bool(p.get("table_projection")) for p in packets),
+                       range_rejections=sum(len(p.get("range_rejections", [])) for p in packets),
                        horizon=packets[0]["horizon"] if packets else None,
                        collision_rejections=sum(s.startswith("collision:") for s in attempts),
                        reverse_ik_rejections=sum(s.startswith("reverse_ik:") for s in attempts),

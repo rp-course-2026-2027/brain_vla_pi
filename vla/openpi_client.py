@@ -7,7 +7,7 @@ import msgpack
 import numpy as np
 from websockets.sync.client import connect
 
-from .contracts import PolicyResponse, validate_observation, validate_response
+from .contracts import ActionRangeError, PolicyResponse, validate_observation, validate_response
 
 
 def _encode(array):
@@ -71,6 +71,9 @@ class OpenPIPolicy:
             try:
                 self._ws.send(msgpack.packb(observation, default=_encode))
                 return validate_response(_receive(self._ws, deadline))
+            except ActionRangeError:
+                # The full response was consumed. A new inference is synchronized.
+                raise
             except Exception:
                 # A delayed reply must never be consumed by the next inference.
                 self.close()

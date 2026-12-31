@@ -9,7 +9,7 @@ from execution.execution_log import PacketTrace
 from execution.table_motion import NoPath, table_projection
 from execution.preflight import Preview, UnsafeStep, substeps
 from kinematics.droid_actions import ACTION_HORIZON
-from vla.contracts import JOINTS, validate_response
+from vla.contracts import JOINTS, ActionRangeError, validate_response
 
 
 DEFAULT_HORIZON = 8
@@ -20,6 +20,22 @@ _ARM_SCALES = (1.0, .5, .25, .125, .0625)
 
 class _Expired(Exception):
     """The first target was not ready within the dispatch budget."""
+
+
+def _infer(policy, obs, event, start, *, retry_range):
+    """Resample only consumed, out-of-range replies while MuJoCo stays paused."""
+    retries = 2 if retry_range else 0
+    for attempt in range(retries + 1):
+        try:
+            return policy.infer(obs)
+        except ActionRangeError as error:
+            elapsed = (time.monotonic_ns() - start) / 1e6
+            event.setdefault("range_rejections", []).append(dict(error.details, elapsed_ms=elapsed))
+            if attempt == retries:
+                raise
+            if elapsed >= event["max_age_ms"]:
+                event.update(age_ms=elapsed, latency_ms=elapsed)
+                raise _Expired from error
 
 
 def _plan_packet(executor, controller, reply, seed, check_age, event, *, adaptive, tick):
@@ -129,7 +145,7 @@ def run_loop(policy, adapter, controller, observe, directory, *, packets, max_ag
                 obs = observe(seed)
                 seed = obs[JOINTS]
                 start = time.monotonic_ns()
-                reply = policy.infer(obs)
+                reply = _infer(policy, obs, event, start, retry_range=adaptive or assist is not None)
                 received = time.monotonic_ns()
                 event["latency_ms"] = (received - start) / 1e6
                 # Artificial queueing is measured separately from model latency.

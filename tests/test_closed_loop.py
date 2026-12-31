@@ -513,3 +513,77 @@ def test_synchronized_video(tmp_path, monkeypatch):
         assert not cap.read()[0]
     finally:
         cap.release()
+
+
+@pytest.mark.parametrize("axis,value,failures", [(7, -.02, 1), (2, 1.01, 2), (0, -1.1, 3)])
+def test_resample_invalid_openpi_packet(scene, cameras, tmp_path, monkeypatch, axis, value, failures):
+    """Simulate an invalid tail after eight good replies, on one real WebSocket."""
+    ctrl, adapter = scene
+    client, server = socket.socketpair()
+    path = tmp_path / "run"
+    requests = []
+
+    def serve():
+        with ServerConnection(server, ServerProtocol(), close_timeout=1) as ws:
+            ws.handshake(timeout=5)
+            ws.send(msgpack.packb({}))
+            for i, request in enumerate(ws):
+                requests.append(request)
+                actions = np.zeros((15, 8), np.float32)
+                if 8 <= i < 8 + failures:
+                    actions[:, 7] = 1  # Even the valid prefix must never execute.
+                    actions[14, axis] = value
+                ws.send(msgpack.packb({"actions": actions}, default=openpi_client._encode))
+
+    monkeypatch.setattr(openpi_client, "connect",
+                        lambda uri, **kw: unix_connect(uri=uri, sock=client, **kw))
+    metrics = TaskMetrics(ctrl)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(serve)
+        with closing(create_policy("openpi", timeout=5)) as policy:
+            with pytest.raises(ValueError, match="DROID range") if failures == 3 else nullcontext():
+                count = run_loop(policy, adapter, ctrl,
+                                 lambda q: capture(ctrl, adapter, q, *cameras, PROMPT),
+                                 path, packets=15, max_age_ms=2000, adaptive=True)
+                assert count == 120
+        future.result(timeout=5)
+
+    events = [json.loads(line) for line in (path / "packets.jsonl").read_text().splitlines()]
+    assert len(requests) == (11 if failures == 3 else 15 + failures)
+    assert len(set(requests[8:8 + min(3, failures + 1)])) == 1
+    assert events[8]["dispatched"] == (0 if failures == 3 else 8)
+    assert events[8]["status"] == ("error" if failures == 3 else "completed")
+    for reject in events[8]["range_rejections"]:
+        assert (reject["row"], reject["axis"], reject["violations"]) == (14, axis, 1)
+        assert reject["value"] == pytest.approx(value)
+    metrics.save(path, loop_complete=failures < 3, baseline=True)
+    assert json.loads((path / "metrics.json").read_text())["range_rejections"] == failures
+    assert all(not json.loads(line).get("gripper_target")
+               for line in (path / "actions.jsonl").read_text().splitlines())
+
+
+def test_range_resampling_keeps_original_deadline(scene, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from execution import closed_loop
+    from vla.contracts import validate_response
+
+    ctrl, adapter = scene
+    before = ctrl.data.ctrl.copy()
+    now = [0]
+    monkeypatch.setattr(closed_loop, "time", SimpleNamespace(monotonic_ns=lambda: now[0]))
+
+    class Delayed:
+        def infer(self, observation):
+            now[0] += 60_000_000
+            packet = np.zeros((15, 8), np.float32)
+            packet[:, 7] = -0.01 if now[0] == 60_000_000 else 1.
+            return validate_response({"actions": packet})
+
+    path = tmp_path / "run"
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run_loop(Delayed(), adapter, ctrl, lambda q: {JOINTS: q}, path,
+                 packets=1, max_age_ms=100, adaptive=True)
+    event = json.loads((path / "packets.jsonl").read_text())
+    assert event["status"] == "expired" and event["latency_ms"] == 120
+    assert event["ctrl_unchanged"] and event["dispatched"] == 0
+    np.testing.assert_array_equal(before, ctrl.data.ctrl)
