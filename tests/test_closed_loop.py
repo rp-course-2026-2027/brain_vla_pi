@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
 import json
 import os
+from pathlib import Path
+import subprocess
 import socket
 import sys
 import time
@@ -587,3 +589,55 @@ def test_range_resampling_keeps_original_deadline(scene, tmp_path, monkeypatch):
     assert event["status"] == "expired" and event["latency_ms"] == 120
     assert event["ctrl_unchanged"] and event["dispatched"] == 0
     np.testing.assert_array_equal(before, ctrl.data.ctrl)
+
+
+@pytest.mark.parametrize("flags,packets,horizon", [
+    (["--clean"], 60, 2),
+    (["--adaptive", "--clean"], 60, 2),
+    (["--horizon", "8", "--clean"], 15, 8),
+    (["--clean", "--horizon", "2"], 60, 2),
+    (["--assist"], 15, 8),
+    ([], 5, 8),
+])
+def test_experiment_schedule(flags, packets, horizon):
+    script = Path(__file__).resolve().parents[1] / "scripts/run_experiment.sh"
+    # Inspect the actual final command without loading weights or a renderer.
+    args = subprocess.check_output(
+        ["bash", str(script), "--mock", *flags],
+        env={**os.environ, "VLA_PYTHON": "/bin/echo"}, text=True,
+    ).split()
+    assert int(args[args.index("--packets") + 1]) == packets
+    assert int(args[args.index("--horizon") + 1]) == horizon
+    for option in ("--assist", "--adaptive"):
+        assert (option in flags) == (option in args)
+    assert ("--probe-late" in args) == (not flags)
+
+
+def test_two_step_observations_and_discarded_tail(scene, cameras, tmp_path):
+    ctrl, adapter = scene
+    observations = []
+    times = []
+
+    class Policy:
+        def infer(self, obs):
+            observations.append(obs)
+            times.append(ctrl.data.time)
+            actions = np.zeros((15, 8), np.float32)
+            actions[:2, 0] = .025
+            actions[2:, 7] = 1  # A reused tail would close the gripper.
+            return {"actions": actions}
+
+    path = tmp_path / "run"
+    count = run_loop(Policy(), adapter, ctrl,
+                     lambda q: capture(ctrl, adapter, q, *cameras, PROMPT),
+                     path, packets=3, horizon=2, max_age_ms=2000)
+    assert count == 6 and len(observations) == 3
+    np.testing.assert_allclose(np.diff(times), 2 / 15, atol=ctrl.timestep)
+    for prev, curr in zip(observations, observations[1:]):
+        for key in (WRIST, EXTERIOR, JOINTS):
+            assert not np.array_equal(prev[key], curr[key])
+    assert ctrl.get_gripper_target() == 0
+    events = [json.loads(row) for row in (path / "packets.jsonl").read_text().splitlines()]
+    assert all(e["dispatched"] == 2 and e["dropped"] == 13 for e in events)
+    actions = [json.loads(row) for row in (path / "actions.jsonl").read_text().splitlines()]
+    assert sum(a["reason"] == "refresh_observation" for a in actions) == 39
