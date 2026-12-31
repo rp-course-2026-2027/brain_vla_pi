@@ -7,6 +7,7 @@ from kinematics.droid_actions import (
     ACTION_HORIZON,
     decode_chunk,
 )
+from kinematics.inverse import IKResult
 from kinematics.retargeting import MotionRetargeter
 from vla.contracts import validate_response
 
@@ -20,6 +21,7 @@ class RobotCommand:
     q_robot: np.ndarray
     gripper_closedness: float
     gripper_target: float
+    ik: IKResult | None = None
 
 
 @dataclass
@@ -57,7 +59,11 @@ class ChunkExecutor:
         on_command: Callable[[RobotCommand], None] | None = None,
         *,
         trace=None,
+        max_steps: int = ACTION_HORIZON,
     ) -> ChunkResult:
+        """Validate all 15 actions, then execute only the requested leading steps."""
+        if type(max_steps) is not int or not 1 <= max_steps <= ACTION_HORIZON:
+            raise ValueError("max_steps must be an integer within the action horizon")
 
         q_panda = np.asarray(q_panda, dtype=float).copy()
         q_robot = np.asarray(q_robot, dtype=float).copy()
@@ -91,7 +97,7 @@ class ChunkExecutor:
             )
 
         # Последовательно обрабатываем действия.
-        for index, action in enumerate(actions):
+        for index, action in enumerate(actions[:max_steps]):
 
             try:
                 q_panda_next, ik_result = (
@@ -175,9 +181,9 @@ class ChunkExecutor:
                 q_robot=q_robot_next.copy(),
                 gripper_closedness=float(action.gripper),
                 gripper_target=float(gripper_target),
+                ik=ik_result,
             )
 
-            # Здесь позднее подключим контроллер MuJoCo.
             if on_command is not None:
                 on_command(command)
 
@@ -190,12 +196,16 @@ class ChunkExecutor:
             q_panda = q_panda_next.copy()
             q_robot = q_robot_next.copy()
 
+        if trace is not None:
+            for index in range(max_steps, ACTION_HORIZON):
+                trace.write(index, "dropped", "short_horizon")
+
         return ChunkResult(
             success=True,
-            reason="completed",
+            reason="completed" if max_steps == ACTION_HORIZON else "short_horizon",
             commands=commands,
             rejected_index=None,
-            dropped_count=0,
+            dropped_count=ACTION_HORIZON - max_steps,
             final_q_panda=q_panda,
             final_q_robot=q_robot,
         )

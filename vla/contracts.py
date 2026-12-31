@@ -12,6 +12,18 @@ GRIPPER = "observation/gripper_position"
 IMAGE_SIZE = 224
 
 
+class ActionRangeError(ValueError):
+    """A complete, finite forecast violates the DROID bounds."""
+
+    def __init__(self, actions):
+        invalid = (actions < -1) | (actions > 1)
+        invalid[:, 7] |= actions[:, 7] < 0
+        row, axis = map(int, np.argwhere(invalid)[0])
+        value = float(actions[row, axis])
+        self.details = dict(row=row, axis=axis, value=value, violations=int(invalid.sum()))
+        super().__init__(f"Policy action outside the DROID range: actions[{row}, {axis}]={value}")
+
+
 class PolicyResponse(TypedDict):
     actions: np.ndarray
 
@@ -48,5 +60,5 @@ def validate_response(reply) -> PolicyResponse:
         raise ValueError("Non-numeric actions")
     decoded = decode_chunk(actions, expected_horizon=ACTION_HORIZON)
     if any(step.was_clipped for step in decoded):
-        raise ValueError("Policy action outside the DROID range")
+        raise ActionRangeError(actions)
     return {"actions": actions.astype(np.float32, copy=False)}

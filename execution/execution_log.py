@@ -25,22 +25,31 @@ def clean(x):
 
 
 class PacketTrace:
-    def __init__(self, path, packet_index, phase, robot, controller):
+    def __init__(self, path, packet_index, phase, robot, controller, *, original_actions=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.robot, self.ctrl = robot, controller
         self.meta = dict(packet_index=packet_index, phase=phase,
                          frame=robot.profile["base_body"], tcp="pinch_site")
+        self.original_actions = original_actions
+        self.actions = None
 
     def start(self, actions):
         self.actions = actions
 
     def write(self, index, status, reason, **extra):
+        raw = self.actions if self.original_actions is None else self.original_actions
+        if self.original_actions is not None and self.actions is not None and index is not None:
+            extra["planned_action"] = self.actions[index]
         row = dict(self.meta, simulation_time=self.ctrl.data.time, action_index=index,
-                   raw_action=None if index is None else self.actions[index],
+                   raw_action=None if index is None else raw[index],
                    status=status, reason=reason, **extra)
         with self.path.open("a", encoding="utf-8") as f:
             print(json.dumps(clean(row), ensure_ascii=False, allow_nan=False), file=f)
+
+    def drop_packet(self, reason):
+        for i in range(len(self.original_actions)):
+            self.write(i, "dropped", reason)
 
     def invalid(self, reason):
         self.write(None, "invalid_packet", reason)
